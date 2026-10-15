@@ -193,6 +193,20 @@ a { color: inherit; text-decoration: none; }
   position: relative; z-index: 1; max-width: 1240px; margin: 0 auto;
   padding: clamp(60px, 9vh, 120px) clamp(20px, 4vw, 48px) 0; text-align: center;
 }
+/* "coming soon" pill above the eyebrow, links to #mobile */
+.sd-badge {
+  display: inline-flex; align-items: center; gap: 10px; margin-bottom: 26px; padding: 6px 14px 6px 6px;
+  border: 1px solid var(--line); border-radius: 999px; font-size: .84rem; color: var(--ink-dim);
+  background: color-mix(in oklch, var(--accent) 6%, transparent); transition: border-color .2s, color .2s;
+}
+.sd-badge:hover { border-color: var(--accent); color: var(--ink); }
+.sd-badge__new {
+  padding: 3px 9px; border-radius: 999px; background: var(--accent); color: var(--accent-ink);
+  font-family: var(--ff-mono); font-size: .6rem; font-weight: 600; letter-spacing: .14em; text-transform: uppercase;
+}
+.sd-badge__arr { color: var(--accent); }
+[dir="rtl"] .sd-badge__arr { transform: scaleX(-1); }
+.sd-hero > .sd-eyebrow { display: flex; justify-content: center; }
 .sd-eyebrow { display: inline-flex; align-items: center; gap: 12px; margin-bottom: 30px; }
 .sd-eyebrow span:not(.sd-eyebrow__rule) {
   font-family: var(--ff-mono); font-weight: 500; font-size: .72rem;
@@ -330,6 +344,46 @@ a { color: inherit; text-decoration: none; }
 .sd-mode__code { font-family: var(--ff-mono); font-size: .66rem; letter-spacing: .1em; color: var(--accent); }
 .sd-mode__body { margin: 0; font-size: var(--fs-body); line-height: 1.6; color: var(--ink-dim); }
 
+/* ============================================================ mobile (coming soon) */
+.sd-mobile { display: grid; grid-template-columns: 1.15fr .85fr; gap: clamp(40px, 6vw, 90px); align-items: center; }
+.sd-mobile__lede { margin: 26px 0 0; max-width: 52ch; font-size: var(--fs-body); line-height: 1.6; color: var(--ink-dim); }
+.sd-mobile__points { list-style: none; margin: 28px 0 0; padding: 0; display: grid; gap: 14px; max-width: 56ch; }
+.sd-mobile__points li { position: relative; padding-inline-start: 22px; font-size: var(--fs-body); line-height: 1.55; color: var(--ink-dim); }
+.sd-mobile__points li::before { content: ""; position: absolute; inset-inline-start: 0; top: .62em; width: 9px; height: 1px; background: var(--accent); }
+.sd-mobile__points b { color: var(--ink); font-weight: 600; }
+.sd-mobile__plats { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 34px; }
+.sd-plat { display: flex; align-items: center; gap: 14px; padding: 16px 18px; border: 1px solid var(--line-soft); background: color-mix(in oklch, var(--accent) 3%, transparent); }
+.sd-plat__icon { color: var(--ink); flex: none; display: flex; }
+.sd-plat__os { font-family: var(--ff-display); font-style: italic; font-stretch: 116%; font-weight: 800; font-size: 1.05rem; color: var(--ink); line-height: 1; }
+.sd-plat__detail { font-family: var(--ff-mono); font-size: .58rem; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-faint); margin-top: 6px; }
+.sd-plat .sl-tag { margin-inline-start: auto; }
+
+.sd-phone-wrap { position: relative; display: flex; justify-content: center; }
+.sd-phone {
+  position: relative; width: 290px; max-width: 100%; aspect-ratio: 9 / 19; padding: 52px 16px 16px;
+  border-radius: 46px; border: 1px solid var(--line); background: #050f0d;
+  box-shadow: 0 0 0 7px #0a1a17, 0 0 0 8px var(--line-soft), 0 40px 80px -30px rgba(0,0,0,.7);
+  display: flex; flex-direction: column; gap: 10px; text-align: start; overflow: hidden;
+}
+.sd-phone__island { position: absolute; top: 12px; left: 50%; width: 88px; height: 25px; margin-left: -44px; border-radius: 999px; background: #000; }
+.sd-phone__status { position: absolute; top: 16px; left: 30px; right: 28px; display: flex; justify-content: space-between; font-size: .72rem; font-weight: 600; color: var(--ink); direction: ltr; }
+.sd-phone__bat { width: 22px; height: 10px; margin-top: 2px; border-radius: 3px; border: 1px solid var(--ink-dim); background: linear-gradient(90deg, var(--ink) 70%, transparent 70%); background-clip: content-box; padding: 1px; }
+.sd-phone__title { margin: 10px 4px 6px; font-weight: 700; font-size: 1.7rem; letter-spacing: -.01em; color: var(--ink); }
+.sd-phone__card { padding: 13px 13px 12px; border-radius: 16px; background: color-mix(in oklch, var(--accent) 6%, #0b1916); border: 1px solid var(--line-soft); }
+.sd-phone__card.is-active { border-color: var(--line); }
+.sd-phone__row { display: flex; align-items: center; gap: 11px; }
+.sd-phone__ico { width: 30px; height: 30px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 9px; background: color-mix(in oklch, var(--accent) 14%, transparent); color: var(--accent); }
+.sd-phone__name { font-size: .86rem; font-weight: 600; color: var(--ink); }
+.sd-phone__tag { margin-top: 3px; font-family: var(--ff-mono); font-size: .54rem; letter-spacing: .08em; color: var(--ink-faint); }
+.sd-phone__bar { height: 4px; margin-top: 12px; border-radius: 4px; background: color-mix(in oklch, var(--accent) 14%, transparent); overflow: hidden; }
+.sd-phone__bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+[dir="rtl"] .sd-phone__bar span { margin-inline-start: auto; }
+.sd-phone__meta { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-family: var(--ff-mono); font-size: .56rem; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-dim); }
+.sd-phone__pct { margin-inline-start: auto; color: var(--accent); }
+.sd-phone__btn { margin-top: 4px; padding: 12px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); text-align: center; font-size: .84rem; font-weight: 600; }
+.sd-phone__tabs { margin-top: auto; display: flex; justify-content: space-around; padding: 9px 6px; border-radius: 999px; background: #101e1b; border: 1px solid var(--line-soft); font-size: .62rem; color: var(--ink-dim); }
+.sd-phone__tabs .is-on { color: var(--accent); font-weight: 600; }
+
 /* ============================================================ download */
 .sd-dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; max-width: 940px; margin: 0 auto; }
 .sd-dl-card { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 34px 24px 28px; }
@@ -365,6 +419,7 @@ a { color: inherit; text-decoration: none; }
 
 /* ============================================================ responsive */
 @media (max-width: 880px) {
+  .sd-mobile { grid-template-columns: 1fr; }
   .sd-foot__grid { grid-template-columns: 1fr 1fr; gap: 32px; }
   .sd-foot__brand-col { grid-column: 1 / -1; }
 }
@@ -372,7 +427,10 @@ a { color: inherit; text-decoration: none; }
   .sl-svc { grid-template-columns: auto 1fr; }
   .sl-svc__tag { display: none; }
 }
-@media (max-width: 680px) {
+@media (max-width: 1080px) {
+  .sd-nav { gap: 22px; }
+}
+@media (max-width: 920px) {
   .sd-nav { display: none; }
 }
 @media (max-width: 640px) {

@@ -1,6 +1,6 @@
 {
   "name": "syncdeck-website",
-  "version": "0.3.3",
+  "version": "0.3.6",
   "private": true,
   "type": "module",
   "description": "SyncDeck product site - static, speed-first build (served at sidrelabs.com/syncdeck)",
