@@ -267,7 +267,13 @@ final class EngineIntegrationTests: XCTestCase {
     func testOAuthLinkCaptureAndCancel() async throws {
         let name = "it-drive"
         try? await RemoteService.delete(name)
-        let broker = OAuthBroker.shared
+        // Exercise the real engine / loopback server without opening a
+        // provider sign-in sheet that needs a person to dismiss it in CI.
+        final class Browser: OAuthBrowserSession {
+            func start() -> Bool { true }
+            func cancel() {}
+        }
+        let broker = OAuthBroker(sessionFactory: { _, _ in Browser() })
         broker.begin()
         defer { broker.end() }
         // rclone 1.75+ first asks whether to keep using its shared Drive

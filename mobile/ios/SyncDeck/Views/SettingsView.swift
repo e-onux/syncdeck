@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @State private var checking = false
+    private static let removalBatchPresets = [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000]
 
     var body: some View {
         @Bindable var store = store
@@ -42,6 +43,18 @@ struct SettingsView: View {
                     Text("System")
                 } footer: {
                     Text("Runs scheduled profiles when you open SyncDeck and in the background when iOS grants time. Background App Refresh must be on for SyncDeck in iOS Settings.")
+                }
+
+                Section {
+                    Picker("Items per deletion confirmation", selection: $store.photoRemovalBatchSize) {
+                        ForEach(Self.removalBatchPresets, id: \.self) { count in
+                            Text(count, format: .number).tag(count)
+                        }
+                    }
+                } header: {
+                    Text("Photos")
+                } footer: {
+                    Text("Applies to all photo backup profiles. Tap the cleanup notification to remove a verified group. Remaining items are offered at the end.")
                 }
 
                 Section {

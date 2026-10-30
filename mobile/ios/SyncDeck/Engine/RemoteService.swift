@@ -139,6 +139,18 @@ enum RemoteService {
         var error: String?
         /// False when rclone only reported an error for this step.
         var hasOption = true
+        /// Only the automatic primary-OneDrive path may use its recovery.
+        var oneDrivePrimaryFlow = false
+
+        func accepts(_ value: String) -> Bool {
+            guard hasOption else { return true }
+            let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if option.required && value.isEmpty { return false }
+            if option.exclusive && !option.examples.isEmpty {
+                return option.examples.contains { $0.value == value }
+            }
+            return true
+        }
         var id: String { state }
     }
 
@@ -200,7 +212,15 @@ enum RemoteService {
 
     /// The person's answer to a question, then any automatic follow-ups.
     static func reply(name: String, question: ConfigQuestion, result: String) async throws -> ConfigQuestion? {
-        try await settle(name: name, answer(name: name, question: question, result: result))
+        guard question.accepts(result) else { return question }
+        if !question.hasOption, question.error != nil, question.oneDrivePrimaryFlow {
+            // Restart drive discovery using the saved token, instead of
+            // accidentally advancing an empty manual Drive ID after DNS failure.
+            return try await reconfigure(name)
+        }
+        var next = try await answer(name: name, question: question, result: result)
+        next?.oneDrivePrimaryFlow = question.oneDrivePrimaryFlow
+        return try await settle(name: name, next)
     }
 
     /// Answers rclone's follow-up setup questions that have a safe default, so
@@ -225,14 +245,36 @@ enum RemoteService {
     /// needs the person. Bounded so a backend that keeps asking cannot loop.
     static func settle(name: String, _ question: ConfigQuestion?) async throws -> ConfigQuestion? {
         var current = question
+        var primary = question?.oneDrivePrimaryFlow ?? false
         var answered: Set<String> = []
-        while let q = current, let answer = autoAnswer(q), answered.count < 12 {
+        while var q = current {
+            q.oneDrivePrimaryFlow = primary
+            if q.error != nil {
+                if primary {
+                    let settings = await configSection(name)
+                    if let drive = try? await OneDriveSetup.resolve(settings: settings) {
+                        // The exact /drives/{id}/root has already been verified
+                        // above. Complete only this pinned backend's final step.
+                        let out = try await engine.call("config/update", [
+                            "name": name,
+                            "parameters": ["drive_id": drive.id, "drive_type": drive.type],
+                            "opt": ["nonInteractive": true, "continue": true,
+                                    "state": "driveid_final_end", "result": "true"],
+                        ])
+                        if let next = parseQuestion(out) { return next }
+                        return nil
+                    }
+                }
+                return q
+            }
+            guard let answer = autoAnswer(q), answered.count < 12 else { return q }
             let key = "\(q.state)|\(q.option.name)"
-            guard !answered.contains(key) else { break }
+            guard !answered.contains(key) else { return q }
             answered.insert(key)
+            if q.option.name == "config_type" { primary = answer == "onedrive" }
             current = try await self.answer(name: name, question: q, result: answer)
         }
-        return current
+        return nil
     }
 
     /// Runs an existing remote's setup questions again without a new sign-in

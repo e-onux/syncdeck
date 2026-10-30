@@ -177,7 +177,7 @@ struct CompactLabelStyle: LabelStyle {
 struct PendingPhotoRemovalSection: View {
     @Environment(AppStore.self) private var store
     @Environment(SyncRunner.self) private var runner
-    @State private var working = false
+    @Environment(PhotoCleanupNotifications.self) private var cleanup
 
     var body: some View {
         let profiles = store.profiles.filter { !store.pendingDeletion($0.id).isEmpty }
@@ -193,19 +193,15 @@ struct PendingPhotoRemovalSection: View {
                             Image(systemName: "checkmark.icloud.fill").foregroundStyle(.green)
                         }
                         Button {
-                            Task {
-                                working = true
-                                _ = try? await runner.removeBackedUpPhotos(profileID: profile.id)
-                                working = false
-                            }
+                            cleanup.requestCleanup(profileID: profile.id)
                         } label: {
                             HStack {
                                 Text("Remove from iPhone")
-                                if working { ProgressView().padding(.leading, 4) }
+                                if cleanup.isCleaning { ProgressView().padding(.leading, 4) }
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(working)
+                        .disabled(cleanup.isCleaning)
                     }
                     .padding(.vertical, 4)
                 }

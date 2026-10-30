@@ -3,6 +3,7 @@ import SwiftUI
 struct ProfileDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(SyncRunner.self) private var runner
+    @Environment(PhotoCleanupNotifications.self) private var cleanup
     @Environment(\.dismiss) private var dismiss
     let profileID: String
 
@@ -190,10 +191,11 @@ struct ProfileDetailView: View {
         if !store.pendingDeletion(profileID).isEmpty {
             Section {
                 Button {
-                    Task { _ = try? await runner.removeBackedUpPhotos(profileID: profileID) }
+                    cleanup.requestCleanup(profileID: profileID)
                 } label: {
-                    Label("Remove \(store.pendingDeletion(profileID).count) backed-up items from iPhone", systemImage: "trash")
+                    Label("Confirm cleanup", systemImage: "trash")
                 }
+                .disabled(cleanup.isCleaning)
             }
         }
     }

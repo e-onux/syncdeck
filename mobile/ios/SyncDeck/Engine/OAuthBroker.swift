@@ -1,56 +1,128 @@
+import AuthenticationServices
 import Foundation
 import Observation
-import SafariServices
 import UIKit
 
-/// Bridges rclone's OAuth flow to the phone. During `config/create` rclone
-/// starts a tiny web server on 127.0.0.1:53682 and logs a sign-in link; this
-/// watches the engine log for that link and opens it in an in-app Safari
-/// sheet. The provider redirects back to that local server, rclone exchanges
-/// the code, the blocking config call returns and `end()` closes the sheet.
+@MainActor
+protocol OAuthBrowserSession: AnyObject {
+    func start() -> Bool
+    func cancel()
+}
+
+extension ASWebAuthenticationSession: OAuthBrowserSession {}
+
+/// rclone validates the provider's loopback callback and logs "Got code".
+/// Close the system sign-in session at that point, before the callback server
+/// shuts down or token exchange / OneDrive's drive discovery finishes.
 @MainActor
 @Observable
 final class OAuthBroker: NSObject {
     static let shared = OAuthBroker()
 
-    /// The sign-in link while a browser sheet is open.
+    typealias SessionFactory = (URL, @escaping () -> Void) -> any OAuthBrowserSession
+    typealias URLResolver = (URL) async -> URL
+
     private(set) var authURL: URL?
-
     private var subscription: UUID?
-    private weak var safari: SFSafariViewController?
+    private var flowID: UUID?
+    private var browserID: UUID?
+    private var browser: (any OAuthBrowserSession)?
+    private let sessionFactory: SessionFactory?
+    private let resolveURL: URLResolver
+    private let sendCancellation: (URL) -> Void
 
-    override private init() {}
+    init(sessionFactory: SessionFactory? = nil,
+         resolveURL: @escaping URLResolver = OAuthBroker.providerURL,
+         sendCancellation: @escaping (URL) -> Void = { URLSession.shared.dataTask(with: $0).resume() }) {
+        self.sessionFactory = sessionFactory
+        self.resolveURL = resolveURL
+        self.sendCancellation = sendCancellation
+        super.init()
+    }
 
     func begin() {
-        authURL = nil
         guard subscription == nil else { return }
-        subscription = EngineLog.shared.subscribe { line in
-            guard let url = OAuthBroker.extractAuthURL(line) else { return }
-            Task { @MainActor in OAuthBroker.shared.present(url) }
+        authURL = nil
+        let id = UUID()
+        flowID = id
+        subscription = EngineLog.shared.subscribe { [weak self] line in
+            Task { @MainActor in self?.receive(line, flow: id) }
         }
     }
 
-    /// The config call returned (success or failure): close everything.
     func end() {
         if let subscription { EngineLog.shared.unsubscribe(subscription) }
         subscription = nil
-        authURL = nil
-        safari?.dismiss(animated: true)
-        safari = nil
+        flowID = nil
+        closeBrowser()
     }
 
-    /// Tell rclone's local server the sign-in was refused, so the blocked config
-    /// call returns (and frees port 53682) instead of waiting forever.
+    /// Send refusal only while the engine is still waiting for the callback.
     func cancel() {
-        defer {
-            authURL = nil
-            safari?.dismiss(animated: true)
-            safari = nil
+        let target = authURL.flatMap(Self.cancellationURL)
+        closeBrowser()
+        if let target { sendCancellation(target) }
+    }
+
+    func receive(_ line: String, flow: UUID? = nil) {
+        guard let current = flowID, flow == nil || flow == current else { return }
+        if Self.receivedCode(line), authURL != nil {
+            closeBrowser()
+        } else if let url = Self.extractAuthURL(line), authURL == nil {
+            authURL = url
+            let id = UUID()
+            browserID = id
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let signInURL = await self.resolveURL(url)
+                guard self.flowID == current, self.browserID == id else { return }
+                let cancelled: () -> Void = { [weak self] in
+                    Task { @MainActor in
+                        // Programmatic closure, or an old session's delayed
+                        // completion, must not cancel a newer sign-in.
+                        guard let self, self.browserID == id else { return }
+                        self.cancel()
+                    }
+                }
+                let session: any OAuthBrowserSession
+                if let factory = self.sessionFactory {
+                    session = factory(signInURL, cancelled)
+                } else {
+                    // The validated callback stays with rclone's loopback
+                    // server; the engine's receipt signal completes this UI.
+                    let authentication = ASWebAuthenticationSession(url: signInURL, callbackURLScheme: nil) { _, _ in cancelled() }
+                    authentication.presentationContextProvider = self
+                    session = authentication
+                }
+                self.browser = session
+                if !session.start() { self.cancel() }
+            }
         }
-        guard let url = authURL,
-              let state = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "state" })?.value
-        else { return }
+    }
+
+    private func closeBrowser() {
+        // Invalidate before cancel(), which can invoke its completion handler.
+        browserID = nil
+        authURL = nil
+        let previous = browser
+        browser = nil
+        previous?.cancel()
+    }
+
+    nonisolated static func receivedCode(_ line: String) -> Bool {
+        let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text == "Got code" || text.range(of: #"(?:^|\s)NOTICE\s*:\s*Got code$"#, options: .regularExpression) != nil
+    }
+
+    nonisolated static func extractAuthURL(_ line: String) -> URL? {
+        guard let range = line.range(of: #"http://127\.0\.0\.1:\d+/auth\?state=[A-Za-z0-9_\-]+"#, options: .regularExpression)
+        else { return nil }
+        return URL(string: String(line[range]))
+    }
+
+    nonisolated static func cancellationURL(_ url: URL) -> URL? {
+        guard let state = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "state" })?.value else { return nil }
         var components = URLComponents()
         components.scheme = "http"
         components.host = url.host
@@ -61,42 +133,33 @@ final class OAuthBroker: NSObject {
             URLQueryItem(name: "error", value: "access_denied"),
             URLQueryItem(name: "error_description", value: "Cancelled in SyncDeck"),
         ]
-        if let target = components.url {
-            URLSession.shared.dataTask(with: target).resume()
+        return components.url
+    }
+
+    /// Start on the provider's HTTPS page so the system consent prompt names
+    /// the provider rather than 127.0.0.1. Don't follow the authorization URL.
+    private static func providerURL(_ localURL: URL) async -> URL {
+        final class NoRedirect: NSObject, URLSessionTaskDelegate {
+            func urlSession(_ session: URLSession, task: URLSessionTask,
+                            willPerformHTTPRedirection response: HTTPURLResponse,
+                            newRequest request: URLRequest) async -> URLRequest? { nil }
         }
-    }
-
-    private func present(_ url: URL) {
-        guard subscription != nil, authURL != url else { return }
-        authURL = url
-        let controller = SFSafariViewController(url: url)
-        controller.dismissButtonStyle = .cancel
-        controller.delegate = self
-        safari = controller
-        Self.topViewController()?.present(controller, animated: true)
-    }
-
-    private static func topViewController() -> UIViewController? {
-        let scene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive } ?? UIApplication.shared.connectedScenes.first as? UIWindowScene
-        var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
-        return top
-    }
-
-    nonisolated static func extractAuthURL(_ line: String) -> URL? {
-        guard let range = line.range(of: #"http://127\.0\.0\.1:\d+/auth\?state=[A-Za-z0-9_\-]+"#, options: .regularExpression)
-        else { return nil }
-        return URL(string: String(line[range]))
+        do {
+            let (_, response) = try await URLSession.shared.data(from: localURL, delegate: NoRedirect())
+            if let response = response as? HTTPURLResponse, (300..<400).contains(response.statusCode),
+               let location = response.value(forHTTPHeaderField: "Location"),
+               let url = URL(string: location), url.scheme == "https" {
+                return url
+            }
+        } catch {}
+        return localURL
     }
 }
 
-extension OAuthBroker: SFSafariViewControllerDelegate {
-    nonisolated func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-        Task { @MainActor in
-            // Closed by the user before rclone finished: release the flow.
-            if OAuthBroker.shared.authURL != nil { OAuthBroker.shared.cancel() }
-        }
+extension OAuthBroker: ASWebAuthenticationPresentationContextProviding {
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return scene?.windows.first { $0.isKeyWindow } ?? ASPresentationAnchor()
     }
 }

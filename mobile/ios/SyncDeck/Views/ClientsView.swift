@@ -191,7 +191,7 @@ struct ClientDetailView: View {
             Section {
                 Button("Delete", role: .destructive) { confirmDelete = true }
                 if let error {
-                    Text(error).font(.footnote).foregroundStyle(.red)
+                    ErrorDetail(raw: error)
                 }
             }
         }
@@ -398,7 +398,7 @@ struct ConfigQuestionForm: View {
                     Text(option.help).font(.footnote)
                 }
                 if let error = question.error {
-                    Text(error).font(.footnote).foregroundStyle(.red)
+                    ErrorDetail(raw: error)
                 }
             }
             if question.hasOption {
@@ -436,14 +436,14 @@ struct ConfigQuestionForm: View {
                     onSubmit(question.hasOption ? value : "")
                 } label: {
                     HStack {
-                        Text("Continue").bold()
+                        Text(question.error != nil && !question.hasOption ? "Try again" : "Continue").bold()
                         if busy {
                             Spacer()
                             ProgressView()
                         }
                     }
                 }
-                .disabled(busy)
+                .disabled(busy || !question.accepts(value))
             }
         }
         // A new question reuses this view; start from its own default instead

@@ -2,9 +2,16 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
+    @Environment(SyncRunner.self) private var runner
+    @Environment(PhotoCleanupNotifications.self) private var cleanup
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tab: Tab = .profiles
     @State private var splash = true
+    @State private var cleanupPrompt: CleanupPrompt?
+    @State private var cleanupError: String?
+
+    private struct CleanupPrompt { let profileID: String; let count: Int }
 
     enum Tab: Hashable { case profiles, clients, settings }
 
@@ -15,6 +22,50 @@ struct RootView: View {
                     SplashView().transition(.opacity)
                 }
             }
+            .task(id: "\(store.engineReady)-\(splash)-\(scenePhase == .active)-\(cleanup.requestedProfiles.first ?? "")-\(cleanup.isCleaning)") {
+                guard store.engineReady, !splash, scenePhase == .active, !cleanup.isCleaning,
+                      cleanupPrompt == nil, let id = cleanup.requestedProfiles.first else { return }
+                let items = await runner.pendingPhotoRemovalItems(profileID: id)
+                guard !Task.isCancelled else { return }
+                tab = .profiles
+                cleanupPrompt = CleanupPrompt(profileID: id, count: min(items.count, store.photoRemovalBatchSize))
+            }
+            .alert("Confirm cleanup", isPresented: Binding(
+                get: { cleanupPrompt != nil },
+                set: { shown in
+                    if !shown, let prompt = cleanupPrompt {
+                        cleanup.consumeRequest(prompt.profileID)
+                        cleanupPrompt = nil
+                    }
+                }
+            ), presenting: cleanupPrompt) { prompt in
+                if prompt.count > 0 {
+                    Button("Continue", role: .destructive) {
+                        cleanup.consumeRequest(prompt.profileID)
+                        cleanup.isCleaning = true
+                        Task {
+                            // Let this reminder close before PhotoKit presents
+                            // the actual system deletion confirmation.
+                            try? await Task.sleep(for: .milliseconds(350))
+                            do { _ = try await runner.removeBackedUpPhotos(profileID: prompt.profileID, limit: prompt.count) }
+                            catch { cleanupError = error.localizedDescription }
+                            cleanup.isCleaning = false
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } else {
+                    Button("OK") { cleanup.clear(profileID: prompt.profileID) }
+                }
+            } message: { prompt in
+                if prompt.count > 0 {
+                    Text("An iOS confirmation will appear shortly. Remember to choose Delete in that alert.")
+                } else {
+                    Text("There are no backed-up items waiting for cleanup.")
+                }
+            }
+            .alert("Cleanup could not be completed", isPresented: Binding(
+                get: { cleanupError != nil }, set: { if !$0 { cleanupError = nil } }
+            )) { Button("OK", role: .cancel) {} } message: { Text(cleanupError ?? "") }
             .task {
                 // Play the animation through, then wait (briefly) for the engine
                 // so the app does not open on the "starting" placeholder.

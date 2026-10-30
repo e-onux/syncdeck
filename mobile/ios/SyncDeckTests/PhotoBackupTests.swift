@@ -17,8 +17,12 @@ final class PhotoBackupTests: XCTestCase {
         /// cloud never has the declared file (an incomplete upload).
         var misplaced: Set<String> = []
         var allowDeletion = true
+        var onExport: (@MainActor (String) -> Void)?
+        var onDelete: (@MainActor ([String]) -> Void)?
+        private(set) var exported: [String] = []
         private(set) var deleted: [String] = []
         private(set) var deleteRequests = 0
+        private(set) var deletionGroups: [[String]] = []
 
         func requestAccess() async -> Bool { true }
 
@@ -29,6 +33,8 @@ final class PhotoBackupTests: XCTestCase {
         }
 
         func export(_ item: PhotoItem, to folder: URL) async throws {
+            exported.append(item.id)
+            await onExport?(item.id)
             if unreadable.contains(item.id) { throw CocoaError(.fileReadUnknown) }
             for resource in item.resources {
                 let path = misplaced.contains(item.id) ? resource.relativePath + ".partial" : resource.relativePath
@@ -41,8 +47,10 @@ final class PhotoBackupTests: XCTestCase {
         func delete(_ ids: [String]) async throws -> Bool {
             deleteRequests += 1
             guard allowDeletion else { return false }
+            deletionGroups.append(ids)
             deleted.append(contentsOf: ids)
             items.removeAll { ids.contains($0.id) }
+            await onDelete?(ids)
             return true
         }
 
@@ -60,6 +68,24 @@ final class PhotoBackupTests: XCTestCase {
         }
     }
 
+    /// Simulates the person opening each notification and approving the iOS
+    /// prompt. Other tests turn this off to assert upload never deletes itself.
+    final class FakeNotifications: PhotoCleanupNotifying {
+        var ready: [(String, Int)] = []
+        var offered: Set<String> = []
+        var onTap: ((String, Int) async -> Void)?
+        func requestPermission() async {}
+        func offer(profileID: String, name: String, count: Int, groupSize: Int, remainder: Bool) async {
+            guard count > 0 else { clear(profileID: profileID); return }
+            guard count >= groupSize || remainder, !offered.contains(profileID) else { return }
+            offered.insert(profileID)
+            let count = min(count, groupSize)
+            ready.append((profileID, count))
+            await onTap?(profileID, count)
+        }
+        func clear(profileID: String) { offered.remove(profileID) }
+    }
+
     private var env: [String: String] { ProcessInfo.processInfo.environment }
     private var webdavURL: String { env["SYNCDECK_IT_WEBDAV_URL"] ?? "" }
     private let dav = "it-photos"
@@ -67,6 +93,7 @@ final class PhotoBackupTests: XCTestCase {
     private var store: AppStore!
     private var runner: SyncRunner!
     private var library: FakeLibrary!
+    private var notifications: FakeNotifications!
 
     override func setUp() async throws {
         try XCTSkipIf(webdavURL.isEmpty, "integration servers not configured")
@@ -82,6 +109,12 @@ final class PhotoBackupTests: XCTestCase {
         runner.photoLibrary = library
         runner.photoBatchSize = 3
         runner.canAskToDelete = { true }
+        notifications = FakeNotifications()
+        runner.cleanupNotifications = notifications
+        notifications.onTap = { [weak runner] id, count in
+            guard let runner, runner.canAskToDelete() else { return }
+            _ = try? await runner.removeBackedUpPhotos(profileID: id, limit: count)
+        }
     }
 
     override func tearDown() async throws {
@@ -89,13 +122,14 @@ final class PhotoBackupTests: XCTestCase {
         try? await RemoteService.delete(dav)
     }
 
-    private func profile(deleteAfter: Bool = true, keepDays: Int = 30, videos: Bool = true) -> SyncProfile {
+    private func profile(deleteAfter: Bool = true, keepDays: Int = 30, videos: Bool = true, removalSize: Int = 3) -> SyncProfile {
         var p = SyncProfile(name: "photos")
         p.source = .photos
         p.destination = .remote("\(dav):photos-\(run)")
         p.mode = .copy
         p.photo = PhotoOptions(includeVideos: videos, deleteAfterUpload: deleteAfter, keepRecentDays: keepDays)
         store.upsert(p)
+        store.photoRemovalBatchSize = removalSize
         return p
     }
 
@@ -129,13 +163,13 @@ final class PhotoBackupTests: XCTestCase {
         XCTAssertEqual(stats.photosVerified, 4)
         XCTAssertEqual(stats.photosRemoved, 4)
         XCTAssertGreaterThan(stats.bytesFreed, 0)
-        XCTAssertEqual(library.deleteRequests, 1, "one confirmation for the whole run")
+        XCTAssertEqual(library.deleteRequests, 2, "one confirmation per verified batch")
         XCTAssertTrue(store.pendingDeletion(p.id).isEmpty)
 
         // Nothing left to do on the next run: no upload, no deletion prompt.
         let again = await runner.run(p)
         XCTAssertTrue(again)
-        XCTAssertEqual(library.deleteRequests, 1)
+        XCTAssertEqual(library.deleteRequests, 2)
     }
 
     /// Anything not verified in the cloud must never be deleted.
@@ -200,6 +234,201 @@ final class PhotoBackupTests: XCTestCase {
         XCTAssertTrue(files.first?.hasSuffix("P.HEIC") ?? false)
         XCTAssertEqual(library.deleteRequests, 0)
         XCTAssertTrue(store.pendingDeletion(p.id).isEmpty)
+    }
+
+    func testOldestBatchIsDeletedBeforeNextExport() async throws {
+        for age in [40, 100, 70, 60, 90, 80, 50] {
+            library.add("age-\(age)", daysAgo: Double(age), files: ["\(age).HEIC"])
+        }
+        let p = profile()
+        library.onExport = { [self] id in
+            if id == "age-70" {
+                XCTAssertEqual(library.deleted, ["age-100", "age-90", "age-80"], "first batch must already be removed")
+                XCTAssertTrue(store.pendingDeletion(p.id).isEmpty)
+            }
+        }
+        let ok = await runner.run(p)
+        XCTAssertTrue(ok, store.lastRun(p.id)?.output ?? "")
+        XCTAssertEqual(library.exported, [100, 90, 80, 70, 60, 50, 40].map { "age-\($0)" })
+        XCTAssertEqual(library.deleted, library.exported)
+        XCTAssertEqual(library.deleteRequests, 3)
+    }
+
+    func testDecliningFirstBatchDoesNotPromptAgainDuringRun() async throws {
+        for i in 0..<7 { library.add("\(i)", daysAgo: Double(100 - i), files: ["\(i).HEIC"]) }
+        library.allowDeletion = false
+        let p = profile()
+        let ok = await runner.run(p)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(library.deleteRequests, 1)
+        XCTAssertEqual(store.pendingDeletion(p.id).count, 7)
+        XCTAssertEqual(store.uploadedPhotos(p.id).count, 7)
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosVerified, 7)
+    }
+
+    func testRecoversPreviouslyVerifiedWithoutPendingQueue() async throws {
+        library.add("old", daysAgo: 100, files: ["old.HEIC"])
+        library.add("recent", daysAgo: 1, files: ["recent.HEIC"])
+        library.add("video", daysAgo: 100, files: ["video.MOV"], video: true)
+        let size = library.items.first!.totalSize
+        let p = profile(videos: false)
+        store.markUploaded(["old", "recent", "video"], profile: p.id)
+        let ok = await runner.run(p)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(library.deleted, ["old"])
+        XCTAssertTrue(library.exported.isEmpty, "verified items must not be uploaded again")
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosVerified, 0)
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosRemoved, 1)
+        XCTAssertEqual(store.lastRun(p.id)?.stats.bytesFreed, Double(size))
+    }
+
+    func testManualRetryRespectsUpdatedRetentionAndKeepsOtherPendingIDs() async throws {
+        library.add("old", daysAgo: 100, files: ["old.HEIC"])
+        library.add("recent", daysAgo: 1, files: ["recent.HEIC"])
+        library.add("video", daysAgo: 100, files: ["video.MOV"], video: true)
+        let p = profile(videos: false)
+        store.markUploaded(["old", "recent", "video"], profile: p.id)
+        store.setPendingDeletion(["old", "recent", "video", "unverified"], profile: p.id)
+        // Simulate another verified item becoming pending during confirmation.
+        library.onDelete = { [self] _ in
+            store.setPendingDeletion(store.pendingDeletion(p.id) + ["later"], profile: p.id)
+        }
+        let removed = try await runner.removeBackedUpPhotos(profileID: p.id)
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(library.deleted, ["old"])
+        XCTAssertEqual(Set(store.pendingDeletion(p.id)), ["recent", "video", "unverified", "later"])
+    }
+
+    func testBackgroundQueueIsDurableBeforeNextBatch() async throws {
+        for i in 0..<7 { library.add("\(i)", daysAgo: Double(100 - i), files: ["\(i).HEIC"]) }
+        runner.canAskToDelete = { false }
+        let p = profile()
+        library.onExport = { [self] id in
+            if id == "3" {
+                let reloaded = AppStore(stateURL: FileManager.default.temporaryDirectory.appendingPathComponent("photo-state-\(run).json"))
+                XCTAssertEqual(Set(reloaded.pendingDeletion(p.id)), ["0", "1", "2"])
+                XCTAssertEqual(reloaded.uploadedPhotos(p.id), ["0", "1", "2"])
+            }
+        }
+        let ok = await runner.run(p, trigger: .background)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(library.deleteRequests, 0)
+        XCTAssertEqual(store.pendingDeletion(p.id).count, 7)
+    }
+
+    func testStopAfterFirstRemovalPreservesProgress() async throws {
+        for i in 0..<7 { library.add("\(i)", daysAgo: Double(100 - i), files: ["\(i).HEIC"]) }
+        let p = profile()
+        library.onDelete = { [self] _ in runner.stop(p.id) }
+        let ok = await runner.run(p)
+        XCTAssertFalse(ok)
+        XCTAssertEqual(library.deleted, ["0", "1", "2"])
+        XCTAssertEqual(library.exported, ["0", "1", "2"])
+        XCTAssertEqual(store.uploadedPhotos(p.id), ["0", "1", "2"])
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosRemoved, 3)
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosVerified, 3)
+        XCTAssertTrue(store.pendingDeletion(p.id).isEmpty)
+    }
+
+    func testDeleteAllIncludesRecentPhotosAndEmptyResourcesAreNeverVerified() async throws {
+        library.add("recent", daysAgo: 1, files: ["recent.HEIC"])
+        library.add("empty", daysAgo: 2, files: [])
+        let p = profile(keepDays: 0)
+        let ok = await runner.run(p)
+        XCTAssertFalse(ok)
+        XCTAssertEqual(library.deleted, ["recent"])
+        XCTAssertEqual(store.uploadedPhotos(p.id), ["recent"])
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosVerified, 1)
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosRemoved, 1)
+    }
+
+    func testDeletionGroupsSpanUploadBatchesAndFlushFinalRemainder() async throws {
+        for i in 0..<7 { library.add("\(i)", daysAgo: Double(100 - i), files: ["\(i).HEIC"]) }
+        let p = profile(removalSize: 4)
+        library.onExport = { [self] id in
+            if id == "3" { XCTAssertEqual(library.deleteRequests, 0, "three uploaded items are below the deletion threshold") }
+            if id == "6" {
+                XCTAssertEqual(library.deletionGroups, [["0", "1", "2", "3"]])
+                XCTAssertEqual(Set(store.pendingDeletion(p.id)), ["4", "5"])
+            }
+        }
+        let ok = await runner.run(p)
+        XCTAssertTrue(ok, store.lastRun(p.id)?.output ?? "")
+        XCTAssertEqual(library.deletionGroups, [["0", "1", "2", "3"], ["4", "5", "6"]])
+        XCTAssertTrue(store.pendingDeletion(p.id).isEmpty)
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosRemoved, 7)
+    }
+
+    func testThousandItemGroupCombinesRecoveryWithNewlyVerifiedAssets() async throws {
+        let previous = (0..<999).map { "previous-\($0)" }
+        for id in previous { library.add(id, daysAgo: 100, files: ["\(id).HEIC"]) }
+        for i in 0..<7 { library.add("new-\(i)", daysAgo: Double(60 - i), files: ["new-\(i).HEIC"]) }
+        let p = profile(removalSize: 1000)
+        store.markUploaded(previous, profile: p.id)
+        library.onExport = { [self] id in
+            if id == "new-0" { XCTAssertEqual(library.deleteRequests, 0) }
+            if id == "new-3" {
+                XCTAssertEqual(library.deleted.count, 1000)
+                XCTAssertEqual(library.deletionGroups.map(\.count), [1000])
+                XCTAssertEqual(Set(store.pendingDeletion(p.id)), ["new-1", "new-2"])
+            }
+        }
+        let ok = await runner.run(p)
+        XCTAssertTrue(ok, store.lastRun(p.id)?.output ?? "")
+        XCTAssertEqual(library.deletionGroups.map(\.count), [1000, 6])
+        XCTAssertEqual(library.exported.count, 7)
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosVerified, 7)
+        XCTAssertEqual(store.lastRun(p.id)?.stats.photosRemoved, 1006)
+    }
+
+    func testManualRemovalUsesSelectedGroupSize() async throws {
+        for i in 0..<7 { library.add("\(i)", daysAgo: Double(100 - i), files: ["\(i).HEIC"]) }
+        let p = profile(removalSize: 4)
+        store.markUploaded(library.items.map(\.id), profile: p.id)
+        store.setPendingDeletion(library.items.map(\.id), profile: p.id)
+        let removed = try await runner.removeBackedUpPhotos(profileID: p.id)
+        XCTAssertEqual(removed, 7)
+        XCTAssertEqual(library.deletionGroups.map(\.count), [4, 3])
+    }
+
+    func testUploadOnlyNotifiesUntilPersonChoosesCleanup() async throws {
+        for i in 0..<7 { library.add("\(i)", daysAgo: Double(100 - i), files: ["\(i).HEIC"]) }
+        notifications.onTap = nil
+        let p = profile(removalSize: 4)
+        let ok = await runner.run(p)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(notifications.ready.map { $0.1 }, [4], "one outstanding reminder, without interrupting uploads")
+        XCTAssertEqual(library.deleteRequests, 0)
+        XCTAssertEqual(store.pendingDeletion(p.id).count, 7)
+        let removed = try await runner.removeBackedUpPhotos(profileID: p.id, limit: 4)
+        XCTAssertEqual(removed, 4)
+        XCTAssertEqual(library.deletionGroups.map(\.count), [4])
+        XCTAssertEqual(store.pendingDeletion(p.id).count, 3)
+        XCTAssertEqual(notifications.ready.map { $0.1 }, [4, 3], "the final remainder is offered after cleanup")
+    }
+
+    func testStaleNotificationCannotDeleteNewlyProtectedPhotos() async throws {
+        library.add("protected", daysAgo: 60, files: ["safe.HEIC"])
+        var p = profile(keepDays: 0)
+        store.markUploaded(["protected"], profile: p.id)
+        store.setPendingDeletion(["protected"], profile: p.id)
+        p.photo?.keepRecentDays = 90
+        store.upsert(p)
+        let eligible = await runner.pendingPhotoRemovalItems(profileID: p.id)
+        XCTAssertTrue(eligible.isEmpty)
+        let removed = try await runner.removeBackedUpPhotos(profileID: p.id, limit: 1000)
+        XCTAssertEqual(removed, 0)
+        XCTAssertEqual(library.deleteRequests, 0)
+    }
+
+    func testByteLimitBoundsStagingAndOversizedVideoGetsOwnBatch() {
+        let items = [40, 40, 200, 30, 30, 30].enumerated().map { i, size in
+            PhotoItem(id: "\(i)", created: Date(), isVideo: true,
+                      resources: [.init(relativePath: "\(i).MOV", size: Int64(size))])
+        }
+        XCTAssertEqual(SyncRunner.photoBatches(items, maxItems: 3, maxBytes: 100).map { $0.map(\.id) },
+                       [["0", "1"], ["2"], ["3", "4", "5"]])
+        XCTAssertEqual(SyncRunner.photoBatches(items, maxItems: 0, maxBytes: 0).map(\.count), Array(repeating: 1, count: 6))
     }
 
     /// The real PhotoKit export of the simulator's photo library, uploaded and
