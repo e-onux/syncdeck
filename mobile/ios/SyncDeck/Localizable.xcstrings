@@ -631,6 +631,58 @@
         }
       }
     },
+    "%lld photos and videos uploaded to your cloud are waiting to be removed. Confirm cleanup.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buluta yüklenen %lld fotoğraf ve video silinmek üzere sizi bekliyor. Temizleme işlemini onaylayın."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld in Ihre Cloud hochgeladene Fotos und Videos warten auf die Entfernung vom Gerät. Bestätigen Sie die Bereinigung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld fotos y vídeos subidos a tu nube están pendientes de eliminar del dispositivo. Confirma la limpieza."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld foto’s en video’s die naar je cloud zijn geüpload, wachten op verwijdering van dit apparaat. Bevestig het opruimen."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上传到云端的 %lld 张照片和视频等待从设备中删除。请确认清理。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラウドにアップロードされた %lld 件の写真と動画が、端末からの削除を待っています。整理を確認してください。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld фото и видео, загруженных в ваше облако, ожидают удаления с устройства. Подтвердите очистку."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم رفع %lld من الصور والفيديوهات إلى سحابتك وهي بانتظار حذفها من الجهاز. أكّد عملية التنظيف."
+          }
+        }
+      }
+    },
     "%lld removed": {
       "localizations": {
         "tr": {
@@ -1521,6 +1573,58 @@
         }
       }
     },
+    "An iOS confirmation will appear shortly. Remember to choose Delete in that alert.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Az sonra iOS’un onay penceresi açılacak. O pencerede Sil’i seçmeyi unutmayın."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gleich erscheint eine iOS-Bestätigung. Wählen Sie dort Löschen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En breve aparecerá una confirmación de iOS. Recuerda elegir Eliminar en ese aviso."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Er verschijnt zo een iOS-bevestiging. Vergeet niet Verwijder te kiezen in die melding."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后会出现 iOS 确认提示。请记得在该提示中选择删除。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まもなく iOS の確認が表示されます。その画面で削除を選んでください。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скоро появится окно подтверждения iOS. Не забудьте выбрать Удалить в этом окне."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "سيظهر تنبيه تأكيد من iOS بعد قليل. تذكّر اختيار حذف في ذلك التنبيه."
+          }
+        }
+      }
+    },
     "App ID": {
       "localizations": {
         "tr": {
@@ -1673,6 +1777,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "مفتاح التطبيق"
+          }
+        }
+      }
+    },
+    "Applies to all photo backup profiles. Tap the cleanup notification to remove a verified group. Remaining items are offered at the end.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tüm fotoğraf yedekleme profillerine uygulanır. Doğrulanmış bir grubu silmek için temizleme bildirimine dokunun. Kalan öğeler aktarımın sonunda silmeye sunulur."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gilt für alle Fotosicherungsprofile. Tippen Sie auf die Bereinigungsmitteilung, um eine verifizierte Gruppe zu entfernen. Übrige Elemente werden am Ende angeboten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se aplica a todos los perfiles de copia de fotos. Toca la notificación de limpieza para eliminar un grupo verificado. Los elementos restantes se ofrecen al final."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geldt voor alle fotoback-upprofielen. Tik op de opruimmelding om een geverifieerde groep te verwijderen. Resterende items worden aan het einde aangeboden."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适用于所有照片备份配置。点按清理通知以删除一组已验证项目。剩余项目将在传输结束时提示删除。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべての写真バックアップ設定に適用されます。整理の通知をタップして検証済みのグループを削除します。残りの項目は転送終了時に確認できます。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Применяется ко всем профилям резервного копирования фото. Нажмите на уведомление об очистке, чтобы удалить проверенную группу. Оставшиеся объекты предлагаются в конце передачи."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ينطبق على جميع ملفات تعريف النسخ الاحتياطي للصور. اضغط على إشعار التنظيف لحذف مجموعة تم التحقق منها. تُعرض العناصر المتبقية عند انتهاء النقل."
           }
         }
       }
@@ -2301,6 +2457,58 @@
         }
       }
     },
+    "Cleanup could not be completed": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temizleme tamamlanamadı"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bereinigung konnte nicht abgeschlossen werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo completar la limpieza"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opruimen kon niet worden voltooid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完成清理"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理を完了できませんでした"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось завершить очистку"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر إكمال التنظيف"
+          }
+        }
+      }
+    },
     "Clear history": {
       "localizations": {
         "tr": {
@@ -2713,6 +2921,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "يقارن المصدر والوجهة دون كتابة أي شيء ويبلغ عن الاختلافات."
+          }
+        }
+      }
+    },
+    "Confirm cleanup": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temizlemeyi onayla"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bereinigung bestätigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirmar limpieza"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opruimen bevestigen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认清理"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理を確認"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подтвердить очистку"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تأكيد التنظيف"
           }
         }
       }
@@ -5213,6 +5473,58 @@
         }
       }
     },
+    "Items per deletion confirmation": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silme onayı başına öğe"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elemente pro Löschbestätigung"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elementos por confirmación de eliminación"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Items per verwijderbevestiging"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次删除确认的项目数"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除確認ごとの項目数"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Объектов на подтверждение удаления"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عدد العناصر لكل تأكيد حذف"
+          }
+        }
+      }
+    },
     "Keep on iPhone": {
       "localizations": {
         "tr": {
@@ -7085,6 +7397,58 @@
         }
       }
     },
+    "OK": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tamam"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aceptar"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确定"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ОК"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "موافق"
+          }
+        }
+      }
+    },
     "On iPhone the engine is built into the app and updates with it.": {
       "localizations": {
         "tr": {
@@ -7185,6 +7549,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "على هذا الـ iPhone (مجلد SyncDeck)"
+          }
+        }
+      }
+    },
+    "OneDrive could not open this drive. Open OneDrive in your browser once, then try again.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive bu sürücüyü açamadı. Tarayıcıda OneDrive’ı bir kez açıp tekrar deneyin."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive konnte dieses Laufwerk nicht öffnen. Öffnen Sie OneDrive einmal im Browser und versuchen Sie es erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive no pudo abrir esta unidad. Abre OneDrive una vez en el navegador y vuelve a intentarlo."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive kon deze schijf niet openen. Open OneDrive eenmaal in je browser en probeer het opnieuw."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive 无法打开此驱动器。请先在浏览器中打开一次 OneDrive，然后重试。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive でこのドライブを開けませんでした。ブラウザで OneDrive を一度開いてから再試行してください。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OneDrive не удалось открыть этот диск. Откройте OneDrive в браузере и повторите попытку."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر على OneDrive فتح محرك الأقراص هذا. افتح OneDrive في المتصفح مرة واحدة، ثم حاول مجددًا."
           }
         }
       }
@@ -7497,6 +7913,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "كلمة المرور"
+          }
+        }
+      }
+    },
+    "Photo cleanup": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fotoğraf temizliği"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fotos bereinigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limpieza de fotos"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foto’s opruimen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "照片清理"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真の整理"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистка фотографий"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تنظيف الصور"
           }
         }
       }
@@ -11245,6 +11713,58 @@
         }
       }
     },
+    "There are no backed-up items waiting for cleanup.": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temizlenmeyi bekleyen yedeklenmiş öğe yok."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es warten keine gesicherten Elemente auf die Bereinigung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay elementos respaldados pendientes de limpieza."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Er zijn geen geback-upte items die op opruimen wachten."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有等待清理的已备份项目。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理を待っているバックアップ済みの項目はありません。"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет сохранённых в облаке объектов, ожидающих очистки."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا توجد عناصر منسوخة احتياطيًا بانتظار التنظيف."
+          }
+        }
+      }
+    },
     "There is not enough space in the cloud.": {
       "localizations": {
         "tr": {
@@ -11605,6 +12125,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "عمليات النقل"
+          }
+        }
+      }
+    },
+    "Try again": {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekrar dene"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erneut versuchen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volver a intentar"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opnieuw proberen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再試行"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حاول مجددًا"
           }
         }
       }

@@ -8,6 +8,8 @@ struct PersistedState: Codable {
     var authAlerts: [String: AuthAlert] = [:]
     var dismissedAdvisories: [String] = []
     var backgroundSync = true
+    /// Verified photo/video assets per iOS deletion confirmation, app-wide.
+    var photoRemovalBatchSize = 1000
     var theme: AppTheme = .system
     var accent: AccentName = .mint
     /// Photo backups: asset ids already uploaded and verified, per profile, so
@@ -30,6 +32,16 @@ struct PersistedState: Codable {
         authAlerts = try c.decodeIfPresent([String: AuthAlert].self, forKey: .authAlerts) ?? [:]
         dismissedAdvisories = try c.decodeIfPresent([String].self, forKey: .dismissedAdvisories) ?? []
         backgroundSync = try c.decodeIfPresent(Bool.self, forKey: .backgroundSync) ?? true
+        if let size = try c.decodeIfPresent(Int.self, forKey: .photoRemovalBatchSize) {
+            photoRemovalBatchSize = max(1, size)
+        } else {
+            // Preserve a selection made in the briefly profile-scoped version.
+            struct LegacyPhotoOptions: Decodable { var removalBatchSize: Int? }
+            struct LegacyProfile: Decodable { var photo: LegacyPhotoOptions? }
+            let legacy = try c.decodeIfPresent([LegacyProfile].self, forKey: .profiles) ?? []
+            photoRemovalBatchSize = legacy.compactMap { $0.photo?.removalBatchSize }
+                .first { $0 > 0 && $0 != 1000 } ?? 1000
+        }
         theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? .system
         accent = try c.decodeIfPresent(AccentName.self, forKey: .accent) ?? .mint
         uploadedPhotos = try c.decodeIfPresent([String: [String]].self, forKey: .uploadedPhotos) ?? [:]
@@ -237,6 +249,11 @@ final class AppStore {
     var backgroundSync: Bool {
         get { state.backgroundSync }
         set { state.backgroundSync = newValue; save() }
+    }
+
+    var photoRemovalBatchSize: Int {
+        get { state.photoRemovalBatchSize }
+        set { state.photoRemovalBatchSize = max(1, newValue); save() }
     }
 
     var theme: AppTheme {

@@ -23,6 +23,7 @@ struct RunProgress: Equatable {
     var phase: String?
     var itemsDone = 0
     var itemsTotal = 0
+    var photoStats: RunStats?
 
     var fraction: Double? {
         guard totalBytes > 0 else { return nil }
@@ -41,9 +42,12 @@ final class SyncRunner {
     private let store: AppStore
     /// Swapped in tests; PhotoKit asks the user before every deletion.
     var photoLibrary: PhotoLibrary = PhotoKitLibrary.shared
+    var cleanupNotifications: any PhotoCleanupNotifying = PhotoCleanupNotifications.shared
     /// Items exported, uploaded and verified per round. Small enough that
     /// the temporary copies never need much free space on a full phone.
-    var photoBatchSize = 25
+    var photoBatchSize = 5
+    var photoBatchByteLimit: Int64 = 64 * 1024 * 1024
+    private var photoDeletionInFlight: Set<String> = []
     /// iOS can only show its delete confirmation while the app is on screen.
     var canAskToDelete: () -> Bool = { UIApplication.shared.applicationState == .active }
 
@@ -140,6 +144,7 @@ final class SyncRunner {
 
     private func stats(from progress: RunProgress?) -> RunStats {
         guard let p = progress else { return RunStats() }
+        if let photoStats = p.photoStats { return photoStats }
         return RunStats(bytes: p.bytes, files: p.files, checks: p.checks, deletes: p.deletes, errors: p.errors, elapsed: p.elapsed)
     }
 
@@ -259,24 +264,38 @@ final class SyncRunner {
         guard await photoLibrary.requestAccess() else { throw PhotoBackupError.noAccess }
         let destination = try EndpointResolver.resolve(profile.destination)
         defer { destination.close() }
+        if options.deleteAfterUpload, canAskToDelete() { await cleanupNotifications.requestPermission() }
 
         let cutoff = options.keepRecentDays > 0 ? Date().addingTimeInterval(-Double(options.keepRecentDays) * 86_400) : nil
         let done = store.uploadedPhotos(profile.id)
         let candidates = await photoLibrary.items(includeVideos: options.includeVideos, createdBefore: cutoff)
+            .sorted { $0.created == $1.created ? $0.id < $1.id : $0.created < $1.created }
         let todo = candidates.filter { !done.contains($0.id) }
         append(profile.id, String(localized: "\(todo.count) photos and videos to back up"))
         setPhase(profile.id, nil, done: 0, total: todo.count)
 
         let staging = Paths.caches.appendingPathComponent("photo-staging/\(profile.id)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: staging) }
+        try? FileManager.default.removeItem(at: staging) // Discard exports left by an interrupted run.
 
-        var verified: [PhotoItem] = []
         var failed = 0
         var stats = RunStats()
         var processed = 0
-        for start in stride(from: 0, to: todo.count, by: max(1, photoBatchSize)) {
+        var removalQueue: [PhotoItem] = []
+        let removalBatchSize = store.photoRemovalBatchSize
+
+        // Recover verified items from interrupted older runs too: previously
+        // uploaded ids must not be skipped forever merely because the old
+        // implementation had not reached its final deletion step.
+        if options.deleteAfterUpload {
+            let previous = candidates.filter { done.contains($0.id) && !$0.resources.isEmpty }
+            queuePhotoRemoval(previous, profileID: profile.id)
+            removalQueue = previous
+            await offerPhotoRemoval(removalQueue, profile: profile, batchSize: removalBatchSize)
+        }
+
+        for batch in Self.photoBatches(todo, maxItems: photoBatchSize, maxBytes: photoBatchByteLimit) {
             if stopRequested.contains(profile.id) { throw CancellationError() }
-            let batch = Array(todo[start..<min(todo.count, start + photoBatchSize)])
             try? FileManager.default.removeItem(at: staging)
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
 
@@ -291,11 +310,18 @@ final class SyncRunner {
                     append(profile.id, "✗ " + String(localized: "Could not read \(item.resources.first?.relativePath ?? item.id): \(error.localizedDescription)"))
                 }
             }
-            guard !exported.isEmpty else { processed += batch.count; continue }
+            guard !exported.isEmpty else {
+                processed += batch.count
+                setPhase(profile.id, nil, done: processed)
+                continue
+            }
 
             setPhase(profile.id, String(localized: "Uploading…"))
             let (copyStatus, copyLog) = try await runJob(profile, method: "sync/copy", params: [
                 "srcFs": staging.path, "dstFs": destination.fsPath, "createEmptySrcDirs": false,
+                // PhotoKit export retains capture dates. Check the small batch
+                // first, then send it oldest-first without parallel reordering.
+                "_config": ["OrderBy": "modtime,ascending", "CheckFirst": true, "Transfers": 1],
             ])
             if let p = running[profile.id] {
                 stats.bytes += p.bytes
@@ -303,6 +329,7 @@ final class SyncRunner {
                 stats.errors += p.errors
                 stats.elapsed += p.elapsed
             }
+            updatePhotoStats(profile.id, stats: &stats)
             if copyStatus["success"] as? Bool != true {
                 if stopRequested.contains(profile.id) { throw CancellationError() }
                 let reason = (copyLog + [copyStatus["error"] as? String ?? ""]).joined(separator: "\n")
@@ -317,41 +344,35 @@ final class SyncRunner {
             ])
             let combined = (checkStatus["output"] as? [String: Any])?["combined"] as? [String] ?? []
             let matched = Self.matchedPaths(combined)
-            var verifiedNow: [String] = []
+            var verifiedNow: [PhotoItem] = []
             for item in exported {
-                if item.resources.allSatisfy({ matched.contains($0.relativePath) }) {
-                    verified.append(item)
-                    verifiedNow.append(item.id)
+                if !item.resources.isEmpty, item.resources.allSatisfy({ matched.contains($0.relativePath) }) {
+                    verifiedNow.append(item)
                 } else {
                     failed += 1
                     append(profile.id, "✗ " + String(localized: "Not verified, kept on iPhone: \(item.resources.first?.relativePath ?? item.id)"))
                 }
             }
-            store.markUploaded(verifiedNow, profile: profile.id)
+            store.markUploaded(verifiedNow.map(\.id), profile: profile.id)
+            stats.photosVerified += verifiedNow.count
+            updatePhotoStats(profile.id, stats: &stats)
+            if options.deleteAfterUpload { queuePhotoRemoval(verifiedNow, profileID: profile.id) }
             processed += batch.count
             setPhase(profile.id, nil, done: processed)
+            // Release exported copies before asking iOS to delete originals.
             try? FileManager.default.removeItem(at: staging)
-        }
-
-        stats.photosVerified = verified.count
-        append(profile.id, String(localized: "\(verified.count) backed up and verified in the cloud"))
-
-        if options.deleteAfterUpload {
-            let pending = Array(Set(store.pendingDeletion(profile.id) + verified.map(\.id)))
-            store.setPendingDeletion(pending, profile: profile.id)
-            // iOS only shows its delete confirmation while the app is open.
-            if !pending.isEmpty, canAskToDelete() {
-                setPhase(profile.id, String(localized: "Waiting for your confirmation…"))
-                let removed = try await removeBackedUpPhotos(profileID: profile.id)
-                stats.photosRemoved = removed
-                if removed > 0 {
-                    stats.bytesFreed = Double(verified.reduce(0) { $0 + $1.totalSize })
-                    append(profile.id, String(localized: "\(removed) removed from iPhone (in Recently Deleted for 30 days)"))
-                } else {
-                    append(profile.id, String(localized: "Removal from iPhone was not confirmed; nothing was deleted."))
-                }
+            if stopRequested.contains(profile.id) { throw CancellationError() }
+            if options.deleteAfterUpload {
+                removalQueue.append(contentsOf: verifiedNow)
+                await offerPhotoRemoval(removalQueue, profile: profile, batchSize: removalBatchSize)
             }
         }
+
+        if options.deleteAfterUpload {
+            await offerPhotoRemoval(removalQueue, profile: profile, batchSize: removalBatchSize, remainder: true)
+        }
+        updatePhotoStats(profile.id, stats: &stats)
+        append(profile.id, String(localized: "\(stats.photosVerified) backed up and verified in the cloud"))
 
         var lines = running[profile.id]?.log ?? []
         lines.append(Self.summaryLine(running[profile.id]))
@@ -361,16 +382,115 @@ final class SyncRunner {
         return RunRecord(ok: true, output: lines.joined(separator: "\n"), finishedAt: Date(), stats: stats)
     }
 
-    /// Asks iOS to remove the profile's verified, still-pending items. Only
-    /// ids recorded as uploaded and verified are ever passed on.
-    @discardableResult
-    func removeBackedUpPhotos(profileID: String) async throws -> Int {
+    private func queuePhotoRemoval(_ items: [PhotoItem], profileID: String) {
+        let pending = store.pendingDeletion(profileID)
+        let known = Set(pending)
+        store.setPendingDeletion(pending + items.map(\.id).filter { !known.contains($0) }, profile: profileID)
+    }
+
+    private func updatePhotoStats(_ id: String, stats: inout RunStats) {
+        // A notification tap can remove photos while an upload is still running.
+        stats.photosRemoved = running[id]?.photoStats?.photosRemoved ?? 0
+        stats.bytesFreed = running[id]?.photoStats?.bytesFreed ?? 0
+        running[id]?.photoStats = stats
+    }
+
+    private func offerPhotoRemoval(_ items: [PhotoItem], profile: SyncProfile, batchSize: Int, remainder: Bool = false) async {
+        let pending = Set(store.pendingDeletion(profile.id))
+        let count = items.filter { pending.contains($0.id) }.count
+        await cleanupNotifications.offer(profileID: profile.id, name: profile.name,
+                                         count: count, groupSize: batchSize, remainder: remainder)
+    }
+
+    /// Revalidate the current retention/media policy and verification ledger,
+    /// including when a notification from an older run is opened.
+    func pendingPhotoRemovalItems(profileID: String) async -> [PhotoItem] {
+        guard let profile = store.profile(profileID), profile.isPhotoBackup else { return [] }
+        let options = profile.photo ?? PhotoOptions()
+        guard options.deleteAfterUpload else { return [] }
         let uploaded = store.uploadedPhotos(profileID)
-        let ids = store.pendingDeletion(profileID).filter { uploaded.contains($0) }
-        guard !ids.isEmpty else { return 0 }
-        guard try await photoLibrary.delete(ids) else { return 0 }
-        store.setPendingDeletion([], profile: profileID)
-        return ids.count
+        let pending = Set(store.pendingDeletion(profileID)).intersection(uploaded)
+        guard !pending.isEmpty else { return [] }
+        let cutoff = options.keepRecentDays > 0 ? Date().addingTimeInterval(-Double(options.keepRecentDays) * 86_400) : nil
+        return await photoLibrary.items(includeVideos: options.includeVideos, createdBefore: cutoff)
+            .filter { pending.contains($0.id) && !$0.resources.isEmpty }
+            .sorted { $0.created == $1.created ? $0.id < $1.id : $0.created < $1.created }
+    }
+
+    func refreshPhotoCleanupNotifications() async {
+        for profile in store.profiles {
+            let eligible = await pendingPhotoRemovalItems(profileID: profile.id)
+            await cleanupNotifications.offer(profileID: profile.id, name: profile.name,
+                count: eligible.count, groupSize: store.photoRemovalBatchSize, remainder: !isRunning(profile.id))
+        }
+    }
+
+    /// A notification handles one group. Explicit in-app retries may process
+    /// all groups; every request still requires iOS's own confirmation.
+    @discardableResult
+    func removeBackedUpPhotos(profileID: String, limit: Int? = nil) async throws -> Int {
+        guard await photoLibrary.requestAccess() else { throw PhotoBackupError.noAccess }
+        let eligible = await pendingPhotoRemovalItems(profileID: profileID)
+        let ids = Array(eligible.prefix(limit.map { max(0, $0) } ?? eligible.count)).map(\.id)
+        let batchSize = store.photoRemovalBatchSize
+        var removed = 0
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            let batch = Array(ids[start..<min(ids.count, start + batchSize)])
+            let result = try await removeVerifiedPhotos(batch, profileID: profileID)
+            if result.isEmpty { break }
+            removed += result.count
+            if var progress = running[profileID] {
+                var stats = progress.photoStats ?? RunStats()
+                stats.photosRemoved += result.count
+                stats.bytesFreed += Double(eligible.filter { result.contains($0.id) }.reduce(Int64(0)) { $0 + $1.totalSize })
+                progress.photoStats = stats
+                running[profileID] = progress
+                append(profileID, String(localized: "\(result.count) removed from iPhone (in Recently Deleted for 30 days)"))
+            }
+        }
+        if removed > 0 || eligible.isEmpty { cleanupNotifications.clear(profileID: profileID) }
+        if removed > 0, let profile = store.profile(profileID) {
+            let remaining = await pendingPhotoRemovalItems(profileID: profileID)
+            await cleanupNotifications.offer(profileID: profileID, name: profile.name, count: remaining.count,
+                groupSize: batchSize, remainder: !isRunning(profileID))
+        }
+        return removed
+    }
+
+    private func removeVerifiedPhotos(_ ids: [String], profileID: String) async throws -> Set<String> {
+        guard !photoDeletionInFlight.contains(profileID) else { return [] }
+        let uploaded = store.uploadedPhotos(profileID)
+        let pending = Set(store.pendingDeletion(profileID))
+        let ids = ids.filter { uploaded.contains($0) && pending.contains($0) }
+        guard !ids.isEmpty else { return [] }
+        photoDeletionInFlight.insert(profileID)
+        defer { photoDeletionInFlight.remove(profileID) }
+        guard try await photoLibrary.delete(ids) else { return [] }
+        let removed = Set(ids)
+        store.setPendingDeletion(store.pendingDeletion(profileID).filter { !removed.contains($0) }, profile: profileID)
+        return removed
+    }
+
+    /// Preserve oldest-first order, bounding both count and staging bytes.
+    /// An oversized video gets its own batch; an original cannot be split.
+    nonisolated static func photoBatches(_ items: [PhotoItem], maxItems: Int, maxBytes: Int64) -> [[PhotoItem]] {
+        var batches: [[PhotoItem]] = []
+        var batch: [PhotoItem] = []
+        var bytes: Int64 = 0
+        let countLimit = max(1, maxItems)
+        let byteLimit = max(1, maxBytes)
+        for item in items {
+            let size = max(0, item.totalSize)
+            if !batch.isEmpty, batch.count >= countLimit || size > byteLimit - min(bytes, byteLimit) {
+                batches.append(batch)
+                batch = []
+                bytes = 0
+            }
+            batch.append(item)
+            bytes += size
+        }
+        if !batch.isEmpty { batches.append(batch) }
+        return batches
     }
 
     /// Paths rclone's check reported as identical ("= path").

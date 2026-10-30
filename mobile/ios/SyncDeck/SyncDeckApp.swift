@@ -7,6 +7,7 @@ struct SyncDeckApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        _ = PhotoCleanupNotifications.shared // Register notification taps before launch finishes.
         EngineLog.shared.start()
         let store = AppStore()
         let runner = SyncRunner(store: store)
@@ -21,6 +22,7 @@ struct SyncDeckApp: App {
             RootView()
                 .environment(store)
                 .environment(runner)
+                .environment(PhotoCleanupNotifications.shared)
                 .tint(Color(hex: store.accent.hex))
                 .preferredColorScheme(store.theme.colorScheme)
                 .task { await bootstrap() }
@@ -32,6 +34,7 @@ struct SyncDeckApp: App {
             case .active:
                 guard store.engineReady else { return }
                 Task {
+                    await runner.refreshPhotoCleanupNotifications()
                     await store.refreshAdvisories()
                     if store.backgroundSync { await runner.runDue(trigger: .scheduled) }
                 }
@@ -49,6 +52,7 @@ struct SyncDeckApp: App {
         store.engineReady = store.engineVersion != nil
         guard store.engineReady else { return }
         await store.reloadClients()
+        await runner.refreshPhotoCleanupNotifications()
         await store.refreshAdvisories()
         // Seed the app folder so it shows up in the Files app right away.
         try? FileManager.default.createDirectory(at: Paths.documents, withIntermediateDirectories: true)

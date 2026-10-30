@@ -72,6 +72,9 @@ enum Friendly {
                "i/o timeout", "timed out", "tls handshake", "no route to host", "connection reset") {
             return String(localized: "The server cannot be reached. Check the internet connection and the address.")
         }
+        if has("objecthandle is invalid", "rooturl not set") {
+            return String(localized: "OneDrive could not open this drive. Open OneDrive in your browser once, then try again.")
+        }
         if has("directory not found", "object not found", "not found", "404") {
             return String(localized: "The folder could not be found. It may have been moved or deleted.")
         }

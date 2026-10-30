@@ -303,34 +303,63 @@ struct Track {
 }
 
 /// Camera over the mark: low and tilted ("road view"), then up to top-down.
+/// The chevrons start turned forward and rotate back as the camera pulls away.
 private struct Camera {
-    var tilt: Double, roll: Double, zoom: Double, lift: Double
+    var tilt: Double, zoom: Double, lift: Double
+    var roll: Double = 0
 
-    private struct Key { var time: Double; var camera: Camera; var eased = false }
+    private struct Key { var time: Double; var camera: Camera }
 
     private static let keys: [Key] = {
         let F = SplashTimeline.flash
         return [
-            Key(time: 0, camera: Camera(tilt: 70, roll: -10, zoom: 3.6, lift: 30)),
-            Key(time: 0.3, camera: Camera(tilt: 68, roll: -8, zoom: 3.4, lift: 20)),
-            Key(time: F - 0.9, camera: Camera(tilt: 62, roll: -3, zoom: 2.6, lift: 0)),
-            Key(time: F, camera: Camera(tilt: 0, roll: 0, zoom: 1, lift: 0), eased: true),
-            Key(time: F + 0.08, camera: Camera(tilt: 0, roll: 0, zoom: 1.06, lift: 0)),
-            Key(time: F + 0.4, camera: Camera(tilt: 0, roll: 0, zoom: 1, lift: 0)),
+            Key(time: 0, camera: Camera(tilt: 70, zoom: 3.6, lift: 30)),
+            Key(time: 0.3, camera: Camera(tilt: 68, zoom: 3.4, lift: 20)),
+            Key(time: F - 0.9, camera: Camera(tilt: 62, zoom: 2.6, lift: 0)),
+            Key(time: F, camera: Camera(tilt: 0, zoom: 1, lift: 0)),
+            Key(time: F + 0.08, camera: Camera(tilt: 0, zoom: 1.06, lift: 0)),
+            Key(time: F + 0.4, camera: Camera(tilt: 0, zoom: 1, lift: 0)),
         ]
     }()
 
     static func opacity(_ t: Double) -> Double { progress(t, 0, 0.3) }
 
     static func at(_ t: Double) -> Camera {
-        guard t > 0 else { return keys[0].camera }
-        guard let next = keys.firstIndex(where: { $0.time > t }) else { return keys[keys.count - 1].camera }
-        let a = keys[next - 1], b = keys[next]
-        var u = (t - a.time) / (b.time - a.time)
-        if b.eased { u = Ease.camera(u) }
-        func mix(_ x: Double, _ y: Double) -> Double { x + (y - x) * u }
-        return Camera(tilt: mix(a.camera.tilt, b.camera.tilt), roll: mix(a.camera.roll, b.camera.roll),
-                      zoom: mix(a.camera.zoom, b.camera.zoom), lift: mix(a.camera.lift, b.camera.lift))
+        var camera: Camera
+        if t <= 0 {
+            camera = keys[0].camera
+        } else if let next = keys.firstIndex(where: { $0.time > t }) {
+            let a = keys[next - 1], b = keys[next]
+            let span = b.time - a.time
+            let u = (t - a.time) / span, u2 = u * u, u3 = u2 * u
+            func mix(_ value: (Camera) -> Double) -> Double {
+                (2 * u3 - 3 * u2 + 1) * value(a.camera)
+                    + (u3 - 2 * u2 + u) * span * tangent(at: next - 1, value: value)
+                    + (-2 * u3 + 3 * u2) * value(b.camera)
+                    + (u3 - u2) * span * tangent(at: next, value: value)
+            }
+            camera = Camera(tilt: mix { $0.tilt }, zoom: mix { $0.zoom }, lift: mix { $0.lift })
+        } else {
+            camera = keys[keys.count - 1].camera
+        }
+        // One easing curve for the entire turn: restarting it at the middle
+        // camera keyframe would drop angular velocity to zero at 90 degrees.
+        let turn = Ease.camera(progress(t, 0.3, SplashTimeline.flash - 0.3))
+        camera.roll = -180 * (1 - turn)
+        return camera
+    }
+
+    /// Shared slopes make adjacent segments join without a speed reset.
+    /// Monotone tangents keep the camera within its keyframe values.
+    private static func tangent(at i: Int, value: (Camera) -> Double) -> Double {
+        guard i > 0, i < keys.count - 1 else { return 0 }
+        let before = keys[i].time - keys[i - 1].time
+        let after = keys[i + 1].time - keys[i].time
+        let left = (value(keys[i].camera) - value(keys[i - 1].camera)) / before
+        let right = (value(keys[i + 1].camera) - value(keys[i].camera)) / after
+        guard left * right > 0 else { return 0 }
+        let w1 = 2 * after + before, w2 = after + 2 * before
+        return (w1 + w2) / (w1 / left + w2 / right)
     }
 
     /// CSS `perspective(520px) rotateX() rotateZ() scale() translateY()` about
