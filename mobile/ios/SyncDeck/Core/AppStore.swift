@@ -78,7 +78,19 @@ final class AppStore {
     private(set) var state: PersistedState
     var engineVersion: String?
     var engineReady = false
-    var clients: [RemoteClient] = []
+    var clients: [RemoteClient] = [] {
+        didSet { clientsLoaded = true }
+    }
+    private(set) var clientsLoaded = false
+
+    func missingClient(_ profile: SyncProfile) -> String? {
+        guard clientsLoaded else { return nil }
+        return profile.remoteNames.first { client($0) == nil }
+    }
+
+    func canRun(_ profile: SyncProfile) -> Bool {
+        !profile.source.isEmpty && !profile.destination.isEmpty && missingClient(profile) == nil
+    }
     var backendTypes: [BackendType] = []
     var advisories: [Advisory] = []
     private let stateURL: URL
@@ -159,7 +171,7 @@ final class AppStore {
         state.history[profile.id] = Array(list.prefix(Self.historyLimit))
         if run.ok {
             for name in profile.remoteNames { state.authAlerts[name] = nil }
-        } else if RcloneArgs.isAuthError(run.output) {
+        } else if run.stopped != true && RcloneArgs.isAuthError(run.output) {
             let alert = AuthAlert(message: RcloneArgs.firstMeaningfulLine(run.output), detectedAt: run.finishedAt)
             for name in profile.remoteNames { state.authAlerts[name] = alert }
         }
@@ -176,7 +188,7 @@ final class AppStore {
         state.profiles.filter { profile in
             guard profile.enabled, profile.intervalMinutes > 0 else { return false }
             // A profile still being set up (no destination yet) must not run on its own.
-            guard !profile.source.isEmpty, !profile.destination.isEmpty else { return false }
+            guard canRun(profile) else { return false }
             guard let last = lastRun(profile.id)?.finishedAt else { return true }
             return now.timeIntervalSince(last) >= Double(profile.intervalMinutes * 60)
         }
@@ -185,7 +197,7 @@ final class AppStore {
     /// The earliest moment a scheduled profile becomes due, for BGTaskScheduler.
     func nextDueDate(now: Date = Date()) -> Date? {
         state.profiles
-            .filter { $0.enabled && $0.intervalMinutes > 0 && !$0.source.isEmpty && !$0.destination.isEmpty }
+            .filter { $0.enabled && $0.intervalMinutes > 0 && canRun($0) }
             .map { profile -> Date in
                 guard let last = lastRun(profile.id)?.finishedAt else { return now }
                 return last.addingTimeInterval(Double(profile.intervalMinutes * 60))

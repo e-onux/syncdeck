@@ -45,19 +45,22 @@ enum BackgroundScheduler {
             task.setTaskCompleted(success: true)
             return
         }
+        var ownedProfile: String?
         let work = Task { @MainActor in
-            await runner.runDue(trigger: .background)
+            await runner.runDue(trigger: .background) { ownedProfile = $0 }
+            ownedProfile = nil
         }
         task.expirationHandler = {
             Task { @MainActor in
-                for id in runner.running.keys { runner.stop(id) }
+                if let ownedProfile { runner.stop(ownedProfile) }
                 work.cancel()
             }
         }
         Task { @MainActor in
             await work.value
+            task.expirationHandler = nil
             schedule()
-            task.setTaskCompleted(success: true)
+            task.setTaskCompleted(success: !work.isCancelled)
         }
     }
 }

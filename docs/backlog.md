@@ -46,21 +46,19 @@ Being built in the iOS app first, in this order. Port each one once it lands.
 
 ## Android app
 
-There is no Android app yet. The engine (`rclone.aar`, built by
-`.github/workflows/rclone-mobile.yml`) is published. The app should reach
-parity with iOS:
+The [Android app](../mobile/android/README.md) supports client setup, connection
+tests, cloud-to-cloud copy and comparison, independent profile progress, and
+periodic WorkManager runs. Remaining work for iOS parity includes
 
-- Profiles, run history, friendly errors with rclone details hidden.
-- Clients wizard with the well-known services from
-  `sources/provider-presets.json` (S3, WebDAV, servers / NAS groups), provider
-  filtered options and service names for existing clients.
-- OAuth sign-in through a Custom Tab, re-sign-in alerts.
+- Full run history, additional transfer modes and file browsing.
+- Service presets from `sources/provider-presets.json`, provider-filtered options
+  and service names for existing clients.
+- Persistent re-sign-in alerts and device testing for each OAuth provider.
 - Photo backup that frees space only after the upload is verified.
-- Linked folders (Storage Access Framework), background sync (WorkManager).
-- 9 languages.
-- Every item in "Secure and supervised transfers" above (secret store:
-  Android Keystore; notifications; WorkManager constraints for Wi-Fi /
-  charging; a foreground service for long user-started backups).
+- Linked folders through the Storage Access Framework.
+- The remaining secure transfer features above, including Android Keystore,
+  notifications, Wi-Fi and charging constraints, and foreground service support
+  for long user-started backups.
 
 ### Splash screen
 

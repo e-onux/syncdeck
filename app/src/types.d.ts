@@ -14,6 +14,7 @@ export type SyncProfile = {
 
 export type RunRecord = {
   ok: boolean;
+  cancelled?: boolean;
   code?: number;
   output: string;
   finishedAt: string;
@@ -102,6 +103,7 @@ export type RemoteDraft = {
 };
 
 export type AuthorizePayload = {
+  copyOnly?: boolean;
   type: string;
   clientId?: string;
   clientSecret?: string;
@@ -169,6 +171,9 @@ declare global {
       windowClose: () => Promise<void>;
       setLaunchAtLogin: (enabled: boolean) => Promise<AppState>;
       createRemote: (remote: RemoteDraft) => Promise<AppState>;
+      onAuthorizationCopied: (callback: () => void) => () => void;
+      copyAuthorizationLink: () => Promise<boolean>;
+      cancelAuthorization: () => Promise<boolean>;
       authorizeRemote: (payload: AuthorizePayload) => Promise<string>;
       testRemote: (target: string) => Promise<TestResult>;
       deleteRemote: (name: string) => Promise<AppState>;

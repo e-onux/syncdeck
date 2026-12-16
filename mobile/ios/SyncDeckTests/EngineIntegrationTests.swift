@@ -294,6 +294,10 @@ final class EngineIntegrationTests: XCTestCase {
         }
         let link = try XCTUnwrap(broker.authURL, "sign-in link was not captured from the engine log")
         XCTAssertEqual(link.host, "127.0.0.1")
+        // Android polls this endpoint to avoid reading the device log.
+        let status = try await RcloneEngine.shared.call("config/oauthstatus")
+        XCTAssertEqual(status["status"] as? String, "running")
+        XCTAssertTrue(status["authUrl"] as? String == link.absoluteString)
 
         // The local server must hand the browser on to Google's consent page.
         final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -382,5 +386,42 @@ final class EngineIntegrationTests: XCTestCase {
         let ok = await runner.run(draft)
         XCTAssertFalse(ok)
         XCTAssertEqual(store.lastRun(draft.id)?.message, SyncRunner.PhotoBackupError.notCloud.localizedDescription)
+    }
+    func testParallelProfilesKeepIndependentResults() async throws {
+        try await makeWebdav()
+        try writeLocal("one/a.txt", "a")
+        try writeLocal("two/b.txt", "b")
+        var first = profile(.copy, to: "\(dav):it-\(run)-one")
+        var second = profile(.copy, to: "\(dav):it-\(run)-two")
+        first.source = .appFolder("\(localRoot)/one")
+        second.source = .appFolder("\(localRoot)/two")
+        let one = Task { await runner.run(first) }
+        let two = Task { await runner.run(second) }
+        for _ in 0..<100 where runner.running.count != 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(runner.running.count, 2)
+        let duplicate = await runner.run(first, trigger: .scheduled)
+        XCTAssertFalse(duplicate)
+        let results = await [one.value, two.value]
+        XCTAssertEqual(results, [true, true])
+        XCTAssertEqual(store.history(first.id).count, 1)
+        XCTAssertEqual(store.history(second.id).count, 1)
+        XCTAssertFalse(try XCTUnwrap(store.lastRun(first.id)).output.contains("b.txt"))
+        XCTAssertFalse(try XCTUnwrap(store.lastRun(second.id)).output.contains("a.txt"))
+        XCTAssertTrue(runner.running.isEmpty)
+    }
+
+    func testMissingClientBlocksManualAndScheduledWork() async {
+        var p = profile(.copy, to: "gone:folder")
+        p.intervalMinutes = 15
+        store.upsert(p)
+        store.clients = []
+        XCTAssertFalse(store.canRun(p))
+        XCTAssertTrue(store.dueProfiles().isEmpty)
+        let result = await runner.run(p)
+        XCTAssertFalse(result)
+        XCTAssertTrue(store.history(p.id).isEmpty)
+        store.clients = [.init(name: "gone", type: "onedrive")]
+        XCTAssertTrue(store.canRun(p))
+        XCTAssertEqual(store.dueProfiles(), [p])
     }
 }

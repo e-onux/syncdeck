@@ -131,9 +131,18 @@ enum RcloneArgs {
         text.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
     }
 
+    static func isThrottled(_ text: String) -> Bool {
+        matches(text, #"(?i)activityLimitReached|throttledRequest|too many requests|\b429\b"#)
+    }
+
+    static func networkFailure(_ text: String) -> Bool {
+        matches(text, #"(?i)network_unavailable|no such host|network is unreachable|not connected to the internet|connection refused|i/o timeout|timed out|tls handshake|no route to host|connection reset"#)
+    }
+
     static func isAuthError(_ text: String) -> Bool {
         let clean = stripAnsi(text)
-        return authErrorPatterns.contains { matches(clean, $0) }
+        if isThrottled(clean) || networkFailure(clean) { return false }
+        return clean.contains("OneDrive HTTP 401") || authErrorPatterns.contains { matches(clean, $0) }
     }
 
     static func firstMeaningfulLine(_ text: String) -> String {

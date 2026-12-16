@@ -35,7 +35,7 @@ struct RunProgress: Equatable {
 @Observable
 final class SyncRunner {
     static let liveLogLimit = 200
-    static let transferLimit = 34
+    static let transferLimit = 200
 
     private(set) var running: [String: RunProgress] = [:]
     private var stopRequested: Set<String> = []
@@ -72,7 +72,7 @@ final class SyncRunner {
     /// succeeded. A second call for a profile that is already running is a no-op.
     @discardableResult
     func run(_ profile: SyncProfile, trigger: RunRecord.Trigger = .manual) async -> Bool {
-        guard running[profile.id] == nil else { return false }
+        guard running[profile.id] == nil, store.missingClient(profile) == nil else { return false }
         running[profile.id] = RunProgress()
         stopRequested.remove(profile.id)
 
@@ -104,6 +104,10 @@ final class SyncRunner {
                 record = failure(error, profile: profile)
             }
         }
+        if stopRequested.contains(profile.id), !record.ok {
+            record.stopped = true
+            record.message = String(localized: "Stopped.")
+        }
         record.trigger = trigger
         if record.stats.elapsed == 0 { record.stats.elapsed = Date().timeIntervalSince(started) }
         store.record(record, for: profile)
@@ -113,8 +117,13 @@ final class SyncRunner {
     }
 
     /// Runs every due scheduled profile one after another.
-    func runDue(trigger: RunRecord.Trigger) async {
-        for profile in store.dueProfiles() where !isRunning(profile.id) {
+    func runDue(trigger: RunRecord.Trigger, onStart: (String) -> Void = { _ in }) async {
+        for candidate in store.dueProfiles() {
+            guard !Task.isCancelled, store.backgroundSync else { return }
+            // A manual run may have completed while a previous job was active.
+            guard let profile = store.dueProfiles().first(where: { $0.id == candidate.id }),
+                  !isRunning(profile.id) else { continue }
+            onStart(profile.id)
             await run(profile, trigger: trigger)
         }
     }
@@ -199,7 +208,7 @@ final class SyncRunner {
 
         let engine = RcloneEngine.shared
         if let rate = options.bwlimit {
-            try? await engine.call("core/bwlimit", ["rate": rate])
+            _ = try? await engine.call("core/bwlimit", ["rate": rate])
         }
         defer {
             if options.bwlimit != nil {
@@ -224,8 +233,6 @@ final class SyncRunner {
         let progress = running[profile.id]
         lines.append(Self.summaryLine(progress))
         if !success {
-            // Log lines may still be hopping to the main actor; take them from
-            // the job's own buffer so the error always carries rclone's reason.
             let missing = engineLines.filter { !lines.contains($0) }
             throw EngineError(method: method, status: 500, message: (lines + missing + [error]).joined(separator: "\n"))
         }
@@ -505,17 +512,9 @@ final class SyncRunner {
     /// while it ran.
     private func runJob(_ profile: SyncProfile, method: String, params: [String: Any]) async throws -> (status: [String: Any], log: [String]) {
         let engine = RcloneEngine.shared
-        // rclone reports why a run failed (e.g. bisync needing --resync) only
-        // in its log; mirror warnings and errors into this run's live log.
-        let profileID = profile.id
-        let engineLines = LockedLines()
-        let logSubscription = EngineLog.shared.subscribe { line in
-            guard let entry = Self.engineLogEntry(line) else { return }
-            engineLines.append(entry)
-            Task { @MainActor [weak self] in self?.append(profileID, entry) }
-        }
-        defer { EngineLog.shared.unsubscribe(logSubscription) }
-
+        // stderr is process-wide. Only consume diagnostics tagged with this
+        // job's group so parallel runs cannot inherit each other's errors.
+        var engineLines: [String] = []
         var params = params
         params["_async"] = true
         let started = try await engine.call(method, params)
@@ -523,11 +522,12 @@ final class SyncRunner {
             throw EngineError(method: method, status: 500, message: "No job id returned")
         }
         if var progress = running[profile.id] {
+            progress.transfers = []
             progress.jobID = jobID
             running[profile.id] = progress
         }
         if stopRequested.contains(profile.id) {
-            try? await engine.call("job/stop", ["jobid": jobID])
+            _ = try? await engine.call("job/stop", ["jobid": jobID])
         }
 
         let group = "job/\(jobID)"
@@ -535,21 +535,27 @@ final class SyncRunner {
         var status: [String: Any] = [:]
         while true {
             try? await Task.sleep(for: .milliseconds(500))
-            status = (try? await engine.call("job/status", ["jobid": jobID])) ?? status
+            do {
+                status = try await engine.call("job/status", ["jobid": jobID])
+            } catch {
+                _ = try? await engine.call("job/stop", ["jobid": jobID])
+                throw error
+            }
             await refreshStats(profile: profile, group: group, seen: &seenTransfers)
             if status["finished"] as? Bool == true { break }
         }
         await refreshStats(profile: profile, group: group, seen: &seenTransfers)
-        try? await engine.call("core/stats-delete", ["group": group])
-        if status["success"] as? Bool != true {
-            // The reason is logged just before the job ends; let the pipe catch up.
-            try? await Task.sleep(for: .milliseconds(300))
+        if status["success"] as? Bool != true,
+           let stats = try? await engine.call("core/stats", ["group": group]),
+           let reason = stats["lastError"] as? String, !reason.isEmpty {
+            engineLines.append(reason)
         }
+        _ = try? await engine.call("core/stats-delete", ["group": group])
         if var progress = running[profile.id] {
             progress.jobID = nil
             running[profile.id] = progress
         }
-        return (status, engineLines.all)
+        return (status, engineLines)
     }
 
     private func refreshStats(profile: SyncProfile, group: String, seen: inout Set<String>) async {
@@ -570,9 +576,14 @@ final class SyncRunner {
         progress.errors = Int(number("errors"))
         progress.elapsed = number("elapsedTime")
 
+        let completed = Set(transferred.compactMap { item in
+            (item["checked"] as? Bool == true) ? nil : item["name"] as? String
+        })
+        let previousFinished = Set(progress.transfers.filter { $0.status != .active }.map(\.name))
         var events: [TransferEvent] = []
         for item in stats["transferring"] as? [[String: Any]] ?? [] {
             let name = item["name"] as? String ?? ""
+            guard !completed.contains(name), !previousFinished.contains(name) else { continue }
             events.append(TransferEvent(
                 id: "active-\(name)",
                 name: name,
@@ -606,6 +617,8 @@ final class SyncRunner {
         if progress.log.count > Self.liveLogLimit {
             progress.log.removeFirst(progress.log.count - Self.liveLogLimit)
         }
+        let currentNames = Set(events.map(\.name))
+        events += progress.transfers.filter { $0.status != .active && !currentNames.contains($0.name) }
         progress.transfers = Array(events.prefix(Self.transferLimit))
         running[profile.id] = progress
     }
@@ -647,24 +660,6 @@ final class SyncRunner {
         lines.append(String(localized: "Only in destination: \(counts["-", default: 0])"))
         if let errors = counts["!"], errors > 0 { lines.append(String(localized: "Errors: \(errors)")) }
         lines.append(contentsOf: combined.filter { !$0.hasPrefix("=") }.prefix(100))
-        return lines
-    }
-}
-
-/// Lines collected from the engine log thread for one run.
-private final class LockedLines: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lines: [String] = []
-
-    func append(_ line: String) {
-        lock.lock()
-        lines.append(line)
-        lock.unlock()
-    }
-
-    var all: [String] {
-        lock.lock()
-        defer { lock.unlock() }
         return lines
     }
 }

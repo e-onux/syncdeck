@@ -7,10 +7,13 @@ enum OneDriveSetup {
     struct Drive: Equatable { let id: String; let type: String }
     typealias Load = (URLRequest) async throws -> (Data, HTTPURLResponse)
 
+    static func supportsPrimary(_ settings: [String: String]) -> Bool {
+        settings["type"] == "onedrive" && settings["tenant_url", default: ""].isEmpty
+            && settings["client_credentials"] != "true"
+    }
+
     static func resolve(settings: [String: String], load: Load = fetch) async throws -> Drive {
-        guard settings["type"] == "onedrive",
-              settings["tenant_url", default: ""].isEmpty,
-              settings["client_credentials"] != "true",
+        guard supportsPrimary(settings),
               let data = settings["token"]?.data(using: .utf8),
               let token = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let access = token["access_token"] as? String, !access.isEmpty else {
@@ -18,7 +21,8 @@ enum OneDriveSetup {
         }
         let hosts = ["global": "graph.microsoft.com", "us": "graph.microsoft.us",
                      "de": "graph.microsoft.de", "cn": "microsoftgraph.chinacloudapi.cn"]
-        guard let host = hosts[settings["region", default: "global"]] else { throw URLError(.badURL) }
+        let region = settings["region"] ?? ""
+        guard let host = hosts[region.isEmpty ? "global" : region] else { throw URLError(.badURL) }
         func get(_ path: String) async throws -> [String: Any] {
             var url = URLComponents()
             url.scheme = "https"
@@ -32,7 +36,7 @@ enum OneDriveSetup {
                 // Never include tokens, request headers or the full account
                 // response in the error presented by the wizard.
                 throw EngineError(method: "onedrive/setup", status: response.statusCode,
-                                  message: "OneDrive returned HTTP \(response.statusCode).")
+                                  message: "OneDrive HTTP \(response.statusCode)" + (response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init).map { " Retry-After: \($0)" } ?? ""))
             }
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw URLError(.cannotParseResponse)
@@ -55,7 +59,7 @@ enum OneDriveSetup {
             candidates.append(String(prefix))
         }
         var tried: Set<String> = []
-        for id in candidates where !id.isEmpty && !id.contains("/") && !id.contains("?") && !id.contains("#") {
+        for id in candidates where id.range(of: #"^[A-Za-z0-9!_-]+$"#, options: .regularExpression) != nil {
             guard tried.insert(id).inserted else { continue }
             do {
                 let verified = try await get("/drives/\(id)/root")

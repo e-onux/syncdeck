@@ -38,12 +38,10 @@ type TestConfig = {
 }
 
 function memoryConfig(initial: TestConfig) {
-  let value = structuredClone(initial)
+  const value = structuredClone(initial)
   return {
     readConfig: async () => structuredClone(value),
-    writeConfig: async (next: TestConfig) => {
-      value = structuredClone(next)
-    },
+    update: (change: (config: TestConfig) => void) => change(value),
     current: () => structuredClone(value),
   }
 }
@@ -205,7 +203,7 @@ describe('runDueProfiles', () => {
 
     const ran = await runDueProfiles({
       readConfig: store.readConfig,
-      writeConfig: store.writeConfig,
+      update: store.update,
       runProfile,
       now: () => FIXED_NOW,
     })
@@ -246,7 +244,7 @@ describe('runDueProfiles', () => {
 
     await runDueProfiles({
       readConfig: store.readConfig,
-      writeConfig: store.writeConfig,
+      update: store.update,
       runProfile,
       now: () => FIXED_NOW,
     })
@@ -278,7 +276,7 @@ describe('runDueProfiles', () => {
 
     await runDueProfiles({
       readConfig: store.readConfig,
-      writeConfig: store.writeConfig,
+      update: store.update,
       runProfile: async () => {
         throw new Error(message)
       },

@@ -8,6 +8,7 @@ struct ProfileDetailView: View {
     let profileID: String
 
     @State private var draft = SyncProfile(name: "")
+    @State private var original: SyncProfile?
     @State private var loaded = false
     @State private var picking: Side?
     @State private var confirmDelete = false
@@ -58,6 +59,9 @@ struct ProfileDetailView: View {
                 advancedSection
             }
 
+            if store.missingClient(draft) != nil {
+                Label("Client not found", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
             runSection
 
             if !store.history(profileID).isEmpty {
@@ -85,6 +89,11 @@ struct ProfileDetailView: View {
         .navigationTitle(draft.name.isEmpty ? String(localized: "New profile") : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let original, original != draft, !isRunning {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Undo changes", systemImage: "arrow.uturn.backward") { draft = original }
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 if isRunning {
                     Button(running?.stopping == true ? "Stopping…" : "Stop", role: .destructive) {
@@ -94,11 +103,13 @@ struct ProfileDetailView: View {
                 } else {
                     Button {
                         store.upsert(draft)
-                        Task { await runner.run(draft) }
+                        original = draft
+                        let snapshot = draft
+                        Task { await runner.run(snapshot) }
                     } label: {
                         Label("Run now", systemImage: "play.fill")
                     }
-                    .disabled(draft.source.isEmpty || draft.destination.isEmpty)
+                    .disabled(!store.canRun(draft))
                 }
             }
         }
@@ -115,6 +126,7 @@ struct ProfileDetailView: View {
         }
         .onAppear {
             guard !loaded, let profile = store.profile(profileID) else { return }
+            original = profile
             draft = profile
             loaded = true
             showAdvanced = !profile.extraArgs.isEmpty
@@ -266,13 +278,13 @@ struct ProfileDetailView: View {
                     }
                 }
             }
-            Section("Activity") {
-                LogView(lines: progress.log)
+            Section {
+                DisclosureGroup("Activity") { LogView(lines: progress.log) }
             }
         } else if let last = store.lastRun(profileID) {
             Section("Last run") {
                 RunRecordRow(record: last)
-                if !last.ok {
+                if !last.ok && last.stopped != true {
                     ErrorDetail(raw: last.output, message: last.message)
                 }
             }
@@ -403,8 +415,8 @@ struct RunRecordRow: View {
 
     var body: some View {
         HStack {
-            Image(systemName: record.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                .foregroundStyle(record.ok ? .green : .red)
+            Image(systemName: record.stopped == true ? "stop.circle.fill" : record.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                .foregroundStyle(record.stopped == true ? Color.secondary : record.ok ? .green : .red)
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.finishedAt, format: .dateTime.day().month().hour().minute())
                     .font(.subheadline)

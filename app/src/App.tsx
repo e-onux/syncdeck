@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { IonApp } from '@ionic/react'
 import type {
@@ -28,9 +28,11 @@ import {
 import type { OptionId } from './lib/rclone'
 import { PRESETS, localized, presetTag, resolveOption, searchPresets } from './lib/presets'
 import type { Preset } from './lib/presets'
+import { authMessage, sameProfile, workspaceCopy } from './lib/workspace'
+import { markStopping, selectedActivity, updateProgress, type Jobs } from './lib/progress'
 import './App.css'
 
-const VERSION = '0.3.3'
+const VERSION = '0.3.10'
 const PROVIDER_ICON_URLS = import.meta.glob('./assets/provider-icons/*.svg', {
   eager: true,
   query: '?url',
@@ -103,10 +105,10 @@ const demoState = (overrides: Partial<AppState> = {}): AppState => ({
 // stop flow are demonstrable without a real rclone (the Electron app streams the
 // real thing). Harmless in production, window.rcloneSyncer wins over demoApi.
 let demoProgressCb: ((data: SyncProgress) => void) | null = null
-let demoCancelled = false
+const demoCancelled = new Set<string>()
 function demoSimulate(id: string) {
   if (!demoProgressCb) return
-  demoCancelled = false
+  demoCancelled.delete(id)
   const files: Array<{ name: string; direction: TransferEvent['direction'] }> = [
     { name: 'Belgeler/rapor-2026.pdf', direction: 'download' },
     { name: 'Belgeler/sunum.pptx', direction: 'download' },
@@ -118,7 +120,7 @@ function demoSimulate(id: string) {
   let idx = 0
   let filePct = 0
   const tick = () => {
-    if (!demoProgressCb || demoCancelled || idx >= files.length) {
+    if (!demoProgressCb || demoCancelled.has(id) || idx >= files.length) {
       demoProgressCb?.({ id, running: false, pct: 100 })
       return
     }
@@ -169,13 +171,16 @@ const demoApi: Window['rcloneSyncer'] = {
         { name: 'b2cold:', type: 'b2' },
       ],
     }),
-  cancelSync: async () => {
-    demoCancelled = true
+  cancelSync: async (id) => {
+    demoCancelled.add(id)
     return true
   },
   windowMinimize: async () => undefined,
   windowMaximize: async () => false,
   windowClose: async () => undefined,
+  cancelAuthorization: async () => true,
+  copyAuthorizationLink: async () => false,
+  onAuthorizationCopied: () => () => undefined,
   authorizeRemote: async () => '{"access_token":"demo","token_type":"Bearer","expiry":"2030-01-01T00:00:00Z"}',
   testRemote: async () => ({ ok: true }),
   deleteRemote: async () => demoState({ remotes: ['isdrive:', 'arsiv:'], clients: [{ name: 'isdrive:', type: 'drive' }, { name: 'arsiv:', type: 's3' }] }),
@@ -243,22 +248,22 @@ const tr = {
   stop: '■ Durdur',
   save: 'Kaydet',
   sourceLabel: 'Kaynak',
-  routeLocal: 'yerel',
+  routeLocal: 'Bu bilgisayar',
   routeCloud: 'bulut',
-  browse: 'Gözat',
+  browse: 'Göz at',
   destLabel: 'Hedef',
-  browseCloud: 'Bulutta gözat',
+  browseCloud: 'Bulutta göz at',
   swapRoute: 'Kaynak ve hedefi değiştir',
   noFolder: 'Klasör seçilmedi',
   targetClient: 'Hedef istemci',
   addClient: 'İstemci ekle',
-  syncMode: 'Senkron modu',
-  mirror: 'Ayna sync',
-  copyOnly: 'Sadece kopyala',
+  syncMode: 'Aktarım modu',
+  mirror: 'Aynala',
+  copyOnly: 'Kopyala',
   mirrorDesc: 'Hedefi kaynakla birebir aynalar. Kaynakta olmayan dosyalar hedefte de silinir.',
-  copyDesc: 'Dosyaları yalnızca ekler, hiçbir şeyi silmez. Güvenli ve geri dönüşsüz veri kaybı yok.',
+  copyDesc: 'Yeni ve değişen dosyaları hedefe kopyalar. Hedefteki diğer dosyaları silmez.',
   moveTitle: 'Taşı',
-  moveDesc: 'Dosyaları hedefe taşır; başarıyla aktarılanlar kaynaktan silinir.',
+  moveDesc: 'Dosyaları hedefe taşır. Aktarılan dosyalar kaynaktan silinir.',
   bisyncTitle: 'Çift yönlü',
   bisyncDesc: 'İki konumu çift yönlü eşitler; ilk çalıştırmada güvenli kurulum (resync) yapılır.',
   checkTitle: 'Doğrula',
@@ -278,14 +283,14 @@ const tr = {
   schedHourly: 'Saatlik',
   sched6h: '6 saat',
   schedDaily: 'Günlük',
-  optChecksumLabel: 'Aktarım sonrası doğrula',
-  optChecksumHint: 'Sağlama toplamlarını karşılaştır',
-  optDryrunLabel: 'Önce kuru çalışma',
+  optChecksumLabel: 'Sağlama toplamını kullan',
+  optChecksumHint: 'Dosyaları içeriklerine göre karşılaştır',
+  optDryrunLabel: 'Deneme modu',
   optDryrunHint: 'Hiçbir şey yazmadan değişiklikleri göster',
   optBwlimitLabel: 'Bant genişliği sınırı',
   optBwlimitHint: 'Çalışırken 8 MiB/s ile sınırla',
-  optStartupLabel: 'Açılışta bu profili çalıştır',
-  optStartupHint: 'Girişte sessizce senkronize et',
+  optStartupLabel: 'Otomatik çalıştırmaya izin ver',
+  optStartupHint: 'Zamanlama seçildiğinde arka planda çalışır',
   liveLog: 'Canlı günlük',
   noRun: 'Henüz çalışma yok. "Şimdi çalıştır" ile profili dene.',
   deleteProfile: 'Profili sil',
@@ -302,7 +307,7 @@ const tr = {
   themeLight: 'Açık',
   profileName: 'Profil adı',
   systemTitle: 'Sistem',
-  launchAtLogin: 'Arka plan zamanlayıcı (daemon)',
+  launchAtLogin: 'Arka plan zamanlayıcısı',
   launchAtLoginHint: 'Girişte başlat ve profilleri zamanlanan sıklıkta uygulama kapalıyken bile çalıştır',
   definedClients: 'Tanımlı istemciler',
   newClient: '+ Yeni istemci',
@@ -320,7 +325,7 @@ const tr = {
   wizStep2: 'Kimlik & ad',
   wizStep3: 'Gözden geçir & oluştur',
   wizTypePrompt: 'Bağlanmak istediğin bulut türünü seç. SyncDeck arka planda uygun yapılandırmayı oluşturur.',
-  providerSearch: 'Client ara',
+  providerSearch: 'Hizmet ara',
   provServices: 'Bulut hizmetleri',
   wizClientName: 'İstemci adı',
   wizClientNamePh: 'ör. İş Drive',
@@ -406,7 +411,7 @@ const en: Copy = {
   mirror: 'Mirror sync',
   copyOnly: 'Copy only',
   mirrorDesc: 'Mirrors the destination to the source. Files not in the source are deleted at the destination.',
-  copyDesc: 'Only adds files, deletes nothing. Safe, no irreversible data loss.',
+  copyDesc: 'Copies new and changed files. Keeps other files at the destination.',
   moveTitle: 'Move',
   moveDesc: 'Moves files to the destination; successfully transferred files are removed from the source.',
   bisyncTitle: 'Bi-directional',
@@ -1762,7 +1767,7 @@ const Glyph = ({ size = 18, sw = 1.7, children }: GlyphProps) => (
 )
 const FolderIcon = (p: { size?: number }) => <Glyph size={p.size}><path d="M3 7a2 2 0 0 1 2-2h4l2 2.2h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></Glyph>
 const FileIcon = (p: { size?: number }) => <Glyph size={p.size}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></Glyph>
-const CloudIcon = (p: { size?: number }) => <Glyph size={p.size}><path d="M18 17.6A4 4 0 0 0 16 10h-1.3A6 6 0 1 0 4 15.5" /></Glyph>
+const CloudIcon = (p: { size?: number }) => <Glyph size={p.size}><path d="M7 19h10a5 5 0 0 0 0-10h-.5A7.5 7.5 0 1 0 7 19Z" /></Glyph>
 const GearIcon = () => (
   <Glyph size={17}>
     <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
@@ -1814,6 +1819,34 @@ const ProviderGlyph = ({ id, size = 18 }: { id: string; size?: number }) => {
   }
 }
 
+const ModeIcon = ({ mode, size = 17 }: { mode: SyncMode; size?: number }) => (
+  <Glyph size={size}>
+    {mode === 'copy' ? <><rect x="8" y="8" width="12" height="13" rx="2.5"/><path d="M15.5 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></>
+      : mode === 'sync' ? <><path d="M4 10a8 8 0 0 1 14-3l2 3m0-6v6h-6M20 14a8 8 0 0 1-14 3l-2-3m0 6v-6h6"/></>
+      : mode === 'move' ? <path d="M10 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h5m-1-7h12m-5-5 5 5-5 5"/>
+      : mode === 'bisync' ? <path d="M3 8h17l-4-4m5 12H4l4 4"/>
+      : <><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></>}
+  </Glyph>
+)
+
+function LocationArt({ cloud }: { cloud: boolean }) {
+  return (
+    <svg viewBox="0 0 64 52" width="53" height="44" aria-hidden="true">
+      {cloud ? <>
+        <path fill="#4387ea" d="M10 36a16 16 0 0 1 15-21 17 17 0 0 1 32 9l-12 9z"/>
+        <path fill="#75b9ff" d="M5 32a15 15 0 0 1 23-15l23 16-22 8z"/>
+        <path fill="#2872db" d="M14 46a12 12 0 1 1 5-23l31 14v9z"/>
+        <path fill="#55aafa" d="M14 46c10-4 22-13 30-19a12 12 0 1 1 6 19z"/>
+      </> : <>
+        <path fill="#3286db" d="M3 11q0-5 5-5h15q3 0 5 3l3 3h24q5 0 5 5v24H3z"/>
+        <path fill="#c7e9ff" d="M6 17q0-2 3-2h46q2 0 2 2v15H6z"/>
+        <path fill="#66b9fc" d="M2 23q0-5 5-5h50q5 0 5 5l-2 19q0 5-5 5H9q-5 0-5-5z"/>
+        <path fill="#439bf2" d="M3 32q26 8 58-5l-1 15q0 5-5 5H9q-5 0-5-5z"/>
+      </>}
+    </svg>
+  )
+}
+
 const Logo = ({ w = 26, h = 24 }: { w?: number; h?: number }) => (
   <svg width={w} height={h} viewBox="0 0 30 28" fill="none" aria-hidden="true">
     <path d="M6 8 L15 13.5 L24 8" stroke="var(--accent)" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
@@ -1823,9 +1856,9 @@ const Logo = ({ w = 26, h = 24 }: { w?: number; h?: number }) => (
 )
 
 /* ============================================================ helpers */
-const newProfile = (): SyncProfile => ({
-  id: String(Date.now()),
-  name: 'Yeni profil',
+const newProfile = (id = String(Date.now())): SyncProfile => ({
+  id,
+  name: '',
   source: '',
   destination: '',
   mode: 'sync',
@@ -1835,7 +1868,7 @@ const newProfile = (): SyncProfile => ({
 })
 
 const TRANSFER_BAR_LIMIT = 34
-const LIVE_LOG_LIMIT = 200
+const EMPTY_LOG: TransferEvent[] = []
 
 const SCHEDULE_PRESETS = [
   { minutes: 0, key: 'schedManual' },
@@ -1853,10 +1886,13 @@ function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [progress, setProgress] = useState<SyncProgress | null>(null)
-  const [transferBars, setTransferBars] = useState<TransferEvent[]>([])
-  const [stopping, setStopping] = useState(false)
-  const [liveLog, setLiveLog] = useState<Array<{ id: string; name: string; status: TransferEvent['status']; direction: TransferEvent['direction']; pct: number }>>([])
+  const [pending, setPending] = useState<Set<string>>(() => new Set())
+  const [runErrors, setRunErrors] = useState<Map<string, string>>(() => new Map())
+  const runError = selectedId ? runErrors.get(selectedId) : undefined
+  const [jobs, setJobs] = useState<Jobs>(() => new Map())
+  const { progress, runningHere, pendingHere } = selectedActivity(jobs, pending, selectedId)
+  const liveLog = progress?.transferEvents ?? EMPTY_LOG
+  const stopping = Boolean(progress?.stopping)
   const logStreamRef = useRef<HTMLDivElement>(null)
 
   const [accentName, setAccentName] = useState<AccentName>(() => (localStorage.getItem('sd_accent') as AccentName) || 'Mint')
@@ -1879,9 +1915,12 @@ function App() {
   const [wizFilter, setWizFilter] = useState('')
   const [wizFields, setWizFields] = useState<Record<string, string>>({})
   const [wizToken, setWizToken] = useState('')
+  const authAttempt = useRef(0)
   const [wizAuthBusy, setWizAuthBusy] = useState(false)
+  const [linkCopied, setLinkCopied] = useState(false)
   const [wizTest, setWizTest] = useState<{ state: 'idle' | 'busy' | 'ok' | 'fail'; msg?: string }>({ state: 'idle' })
 
+  const pickerRequest = useRef(0)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerRemote, setPickerRemote] = useState('')
   const [pickerStack, setPickerStack] = useState<string[]>([])
@@ -1892,6 +1931,12 @@ function App() {
   const [pickerError, setPickerError] = useState<string | null>(null)
   const [pickerField, setPickerField] = useState<'source' | 'destination'>('destination')
 
+  const [query, setQuery] = useState('')
+  const [showLog, setShowLog] = useState(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const titleRef = useRef<HTMLInputElement>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const ui = workspaceCopy(language)
   const t = TRANSLATIONS[language]
   const accent = ACCENTS.find((a) => a.name === accentName)?.color || '#5fd6b6'
   const profiles = state?.profiles ?? []
@@ -1921,16 +1966,18 @@ function App() {
     typeof adv.message === 'string'
       ? adv.message
       : adv.message[language] || adv.message.en || Object.values(adv.message)[0] || ''
+  const saved = profiles.find((p) => p.id === selectedId)
+  const dirty = saved ? !sameProfile(saved, draft) : !sameProfile(newProfile(''), draft)
   const selectedRun = selectedId && state ? state.lastRun[selectedId] : null
   const canSave = Boolean(draft.name.trim() && draft.source.trim() && draft.destination.trim())
-  const running = busy === 'run' || Boolean(progress?.running)
-  // Each route box follows its actual content: a remote ("name:…") is the cloud
-  // side, a filesystem path is local. After a swap, labels/buttons/client-picker
-  // track the swapped values instead of assuming source=local, dest=cloud.
-  const srcCloud = isCloudSide(draft.source, true)
-  const dstCloud = isCloudSide(draft.destination, false)
-  const cloudField: 'source' | 'destination' = dstCloud ? 'destination' : srcCloud ? 'source' : 'destination'
-  const activeRemote = remoteOf(draft[cloudField], remotes)
+  const visibleProfiles = profiles.filter((p) =>
+    [p.name, p.source, p.destination].some((value) =>
+      value.toLocaleLowerCase(language).includes(query.trim().toLocaleLowerCase(language))))
+  const resultLabel = (record: AppState['lastRun'][string]) =>
+    record.cancelled ? ui.stopped : record.ok ? ui.success : ui.failure
+  const dateLabel = (date: string) => new Date(date).toLocaleString(language, {
+    day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  })
 
   const modeCards = [
     { id: 'sync' as SyncMode, title: t.mirror, cmd: 'sync', desc: t.mirrorDesc, tag: t.tagMirror },
@@ -1942,6 +1989,7 @@ function App() {
   const modeTag = (mode: SyncMode) => modeCards.find((m) => m.id === mode)?.tag ?? mode
 
   useEffect(() => {
+    document.documentElement.lang = language
     document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr'
   }, [language])
   useEffect(() => {
@@ -1973,40 +2021,7 @@ function App() {
   // live progress subscription
   useEffect(() => {
     const unsub = api.onSyncProgress((data) => {
-      setProgress(data)
-      if (data.running && data.transferEvents?.length) {
-        setTransferBars((current) => {
-          const next = [...current]
-          for (const event of data.transferEvents || []) {
-            const existing = next.findIndex((item) => item.id === event.id)
-            if (existing >= 0) next[existing] = { ...next[existing], ...event }
-            else next.push(event)
-          }
-          return next.slice(-TRANSFER_BAR_LIMIT)
-        })
-        // Stream files live: a file appears the moment it starts transferring
-        // (status 'active', with %) and updates in place to done/error/deleted.
-        // Keyed by file id so in-progress lines flow rather than only completions.
-        setLiveLog((current) => {
-          const next = [...current]
-          for (const event of data.transferEvents || []) {
-            const i = next.findIndex((line) => line.id === event.id)
-            if (i >= 0) {
-              // A late 'active' stats tick must not overwrite a finished line.
-              if (next[i].status === 'active' || event.status !== 'active') {
-                next[i] = { id: event.id, name: event.name, status: event.status, direction: event.direction, pct: event.pct }
-              }
-            } else {
-              next.push({ id: event.id, name: event.name, status: event.status, direction: event.direction, pct: event.pct })
-            }
-          }
-          return next.slice(-LIVE_LOG_LIMIT)
-        })
-      }
-      if (!data.running) {
-        setStopping(false)
-        window.setTimeout(() => setProgress((cur) => (cur && !cur.running ? null : cur)), 4000)
-      }
+      setJobs((current) => updateProgress(current, data))
     })
     return unsub
   }, [])
@@ -2015,7 +2030,7 @@ function App() {
   useEffect(() => {
     const el = logStreamRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [liveLog])
+  }, [liveLog, showLog])
 
   // The background scheduler refreshes app state (lastRun/log) after a run.
   useEffect(() => {
@@ -2059,17 +2074,37 @@ function App() {
     }
   }, [])
 
+  const closeWizard = useCallback(() => {
+    authAttempt.current++
+    if (wizAuthBusy) void api.cancelAuthorization()
+    setWizAuthBusy(false)
+    setWizToken('')
+    setWizFields({})
+    setWizardOpen(false)
+  }, [wizAuthBusy])
+  const closeSettings = useCallback(() => {
+    if (busy?.startsWith('reconnect:')) void api.cancelAuthorization()
+    setSettingsOpen(false)
+  }, [busy])
+  useEffect(() => api.onAuthorizationCopied(() => setLinkCopied(true)), [])
   // ESC closes any open overlay
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (!pickerOpen && !wizardOpen && !settingsOpen && (e.metaKey || e.ctrlKey)) {
+        const key = e.key.toLowerCase()
+        if (key === 'f') { e.preventDefault(); searchRef.current?.select() }
+        if (key === 's') { e.preventDefault(); document.querySelector<HTMLButtonElement>('.sd-save')?.click() }
+        if (key === 'n') { e.preventDefault(); document.querySelector<HTMLButtonElement>('.sd-new')?.click() }
+        if (key === ',') { e.preventDefault(); openSettings() }
+      }
       if (e.key !== 'Escape') return
       if (pickerOpen) setPickerOpen(false)
-      else if (wizardOpen) setWizardOpen(false)
-      else if (settingsOpen) setSettingsOpen(false)
+      else if (wizardOpen) closeWizard()
+      else if (settingsOpen) closeSettings()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [pickerOpen, wizardOpen, settingsOpen])
+  }, [pickerOpen, wizardOpen, settingsOpen, closeWizard, closeSettings])
 
   async function withBusy(key: string, fn: () => Promise<void>) {
     setBusy(key)
@@ -2083,45 +2118,70 @@ function App() {
     }
   }
 
-  const selectProfile = (p: SyncProfile) => {
-    setSelectedId(p.id)
-    setDraft(p)
-  }
-  const startNewProfile = () => {
-    setDraft(newProfile())
-    setSelectedId(null)
+  const switchProfile = (profile?: SyncProfile) => {
+    if (profile && profile.id === selectedId) return
+    if (dirty && !window.confirm(ui.discard)) return
+    setSelectedId(profile?.id ?? null)
+    setDraft(profile ?? newProfile())
+    setError(null)
+    setShowLog(Boolean(profile && jobs.has(profile.id)))
+    mainRef.current?.scrollTo(0, 0)
+    if (!profile) {
+      setQuery('')
+      titleRef.current?.focus()
+    }
   }
   const saveProfile = () =>
-    canSave &&
+    canSave && dirty &&
     withBusy('save', async () => {
-      setState(await api.saveProfile(draft))
+      const next = await api.saveProfile(draft)
+      setState(next)
+      setDraft(next.profiles.find((p) => p.id === draft.id) ?? draft)
       setSelectedId(draft.id)
+      setQuery('')
     })
   const deleteProfile = () =>
-    selectedId &&
+    selectedId && window.confirm(t.deleteProfile + ' · ' + saved?.name + '?') &&
     withBusy('delete', async () => {
       const next = await api.deleteProfile(selectedId)
       setState(next)
       const first = next.profiles[0]
       setSelectedId(first?.id ?? null)
       setDraft(first ?? newProfile())
+      setShowLog(false)
+      setQuery('')
     })
-  const runOrStop = () => {
-    if (!selectedId) return
-    if (running) {
+  const runOrStop = async () => {
+    if (!selectedId || (!runningHere && (pendingHere || busy || dirty || missingLocation))) return
+    if (runningHere) {
       // First press: graceful stop (rclone finishes the current file → "Durduruluyor…").
       // Second press while stopping: force kill (SIGKILL) for emergencies.
       const force = stopping
-      setStopping(true)
+      setJobs((current) => markStopping(current, selectedId))
       api.cancelSync(selectedId, force).catch(() => undefined)
       return
     }
-    setTransferBars([])
-    setLiveLog([])
-    setStopping(false)
-    withBusy('run', async () => {
-      setState(await api.runSync(selectedId))
+    setShowLog(true)
+    setError(null)
+    setRunErrors((previous) => {
+      const next = new Map(previous)
+      next.delete(selectedId)
+      return next
     })
+    setPending((previous) => new Set(previous).add(selectedId))
+    try {
+      setState(await api.runSync(selectedId))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setRunErrors((previous) => new Map(previous).set(selectedId, message))
+      await api.getState().then(setState).catch(() => undefined)
+    } finally {
+      setPending((previous) => {
+        const next = new Set(previous)
+        next.delete(selectedId)
+        return next
+      })
+    }
   }
   const browseLocal = (field: 'source' | 'destination') =>
     withBusy('browse', async () => {
@@ -2137,39 +2197,51 @@ function App() {
   const swapRoute = () => setDraft((d) => ({ ...d, source: d.destination, destination: d.source }))
   const toggleOption = (id: OptionId) =>
     setDraft((d) => ({ ...d, extraArgs: setFlag(d.extraArgs, OPTION_FLAGS[id], !hasFlag(d.extraArgs, OPTION_FLAGS[id])) }))
-  const selectClient = (remote: string) =>
+  const changeLocation = (field: 'source' | 'destination', value: string) => {
+    if (value === '+') {
+      openSettings('clients')
+      startWizard()
+      if (location(field).missing) setWizName(draft[field].split(':')[0])
+      return
+    }
+    if (!value) { browseLocal(field); return }
+    if (!draft[field] || !isCloudSide(draft[field], field === 'source')) {
+      openPicker(field, value)
+      return
+    }
     setDraft((d) => {
-      const field = isCloudSide(d.destination, false) ? 'destination' : isCloudSide(d.source, true) ? 'source' : 'destination'
-      const value = d[field]
-      const cur = remoteOf(value, remotes)
-      const rest = cur ? value.slice(cur.length) : value.includes(':') ? value.slice(value.indexOf(':') + 1) : ''
-      return { ...d, [field]: `${remote}${rest.replace(/^\/+/, '')}` }
+      const previous = d[field]
+      const path = isCloudSide(previous, field === 'source') ? previous.slice(previous.indexOf(':') + 1) : ''
+      return { ...d, [field]: value + path }
     })
+  }
 
   // ---- cloud picker ----
   async function loadPicker(remote: string, stack: string[]) {
+    const request = ++pickerRequest.current
     setPickerBusy(true)
     setPickerError(null)
     try {
       const path = `${remote}${stack.join('/')}`
       const items = await api.listRemote(path)
-      setPickerItems(items)
+      if (request === pickerRequest.current) setPickerItems(items)
     } catch (err) {
+      if (request !== pickerRequest.current) return
       setPickerItems([])
       setPickerError(err instanceof Error ? err.message : String(err))
     } finally {
-      setPickerBusy(false)
+      if (request === pickerRequest.current) setPickerBusy(false)
     }
   }
-  function openPicker(field: 'source' | 'destination') {
+  function openPicker(field: 'source' | 'destination', selectedRemote?: string) {
     const current = draft[field]
     const known = remoteOf(current, remotes)
-    const remote = known || clients[0]?.name || ''
+    const remote = selectedRemote || known || (!current ? clients[0]?.name : '')
     if (!remote) {
       openSettings('clients')
       return
     }
-    const start = known ? current.slice(known.length).split('/').filter(Boolean) : []
+    const start = known && !selectedRemote ? current.slice(known.length).split('/').filter(Boolean) : []
     setPickerField(field)
     setPickerRemote(remote)
     setPickerStack(start)
@@ -2231,9 +2303,10 @@ function App() {
   const wizTypeLabel = preset ? `${localized(preset.name, language)} · ${presetTag(preset, language)}` : wizBackend ? providerName(wizBackend) : ''
   const wizNameFinal = wizName || (preset ? localized(preset.name, language) : wizBackend ? providerName(wizBackend) : '')
   // Settings a well-known service needs but people never edit ({ provider: 'Wasabi' }).
-  const wizFixed: Record<string, string> = preset?.set ?? {}
+  const wizFixed = useMemo<Record<string, string>>(() => preset?.set ?? {}, [preset])
   const presetMatches = useMemo(() => searchPresets(wizFilter, language), [wizFilter, language])
   function chooseBackend(id: string) {
+    setWizToken('')
     setWizType(id)
     setWizPreset(null)
     setWizFields({})
@@ -2241,12 +2314,16 @@ function App() {
   }
   function choosePreset(item: Preset) {
     setWizType(item.backend)
+    setWizToken('')
     setWizPreset(item.id)
     setWizFields({ ...(item.prefill ?? {}) })
     setWizTest({ state: 'idle' })
   }
-  const remoteSlug = wizNameFinal.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'yeni'
+  // Existing profiles reference the exact, case-sensitive rclone name.
+  const remoteSlug = wizName.trim().replace(/[^a-zA-Z0-9_.+-]+/g, '-').replace(/^-+/, '') ||
+    wizNameFinal.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'yeni'
   const setWizField = (key: string, value: string) => {
+    if (key === 'client_id' || key === 'client_secret') setWizToken('')
     setWizFields((f) => ({ ...f, [key]: value }))
     setWizTest({ state: 'idle' })
   }
@@ -2269,18 +2346,26 @@ function App() {
       ? Boolean(wizToken)
       : providerCfg.fields.filter((f) => !f.optional).every((f) => (wizFields[f.key] || '').trim())
 
-  function authorizeWizard() {
-    if (!wizType) return
+  function authorizeWizard(copyOnly = false) {
+    if (!wizType || wizAuthBusy) return
+    const attempt = ++authAttempt.current
+    setWizToken('')
+    setLinkCopied(false)
     setWizAuthBusy(true)
     setWizTest({ state: 'busy' })
     api
-      .authorizeRemote({ type: wizType, clientId: wizFields.client_id, clientSecret: wizFields.client_secret })
+      .authorizeRemote({ type: wizType, copyOnly, clientId: wizFields.client_id, clientSecret: wizFields.client_secret })
       .then((token) => {
+        if (attempt !== authAttempt.current) return
         setWizToken(token)
         setWizTest({ state: 'ok' })
       })
-      .catch((err) => setWizTest({ state: 'fail', msg: err instanceof Error ? err.message : String(err) }))
-      .finally(() => setWizAuthBusy(false))
+      .catch((err) => {
+        if (attempt !== authAttempt.current) return
+        const msg = String(err)
+        setWizTest(msg.includes('AUTH_CANCELLED') ? { state: 'idle' } : { state: 'fail', msg: authMessage(msg, language) })
+      })
+      .finally(() => { if (attempt === authAttempt.current) setWizAuthBusy(false) })
   }
 
   function testWizard() {
@@ -2294,6 +2379,11 @@ function App() {
 
   function wizNext() {
     if (wizStep === 1 && !wizType) return
+    if (wizStep === 3 && clients.some((client) => client.name.toLowerCase() === remoteSlug.toLowerCase() + ':')) {
+      setWizStep(2)
+      setWizTest({ state: 'fail', msg: language === 'tr' ? 'Bu isim kullanılıyor. Farklı bir istemci adı seç.' : 'This name is in use. Choose another client name.' })
+      return
+    }
     if (wizStep === 2 && !wizReady) return
     if (wizStep < 3) {
       setWizStep((s) => s + 1)
@@ -2313,8 +2403,13 @@ function App() {
         token: wizToken || '',
         options,
       }
-      setState(await api.createRemote(remote))
-      setWizardOpen(false)
+      try {
+        setState(await api.createRemote(remote))
+        closeWizard()
+      } catch (err) {
+        setWizStep(2)
+        setWizTest({ state: 'fail', msg: wizType === 'onedrive' ? authMessage('ONEDRIVE_SETUP', language) : String(err) })
+      }
     })
   }
 
@@ -2322,7 +2417,6 @@ function App() {
     setSettingsTab(tab)
     setSettingsOpen(true)
   }
-  const addClient = () => openSettings('clients')
   const openExternal = (url: string) => api.openExternal(url)
 
   const testClient = (name: string) => {
@@ -2347,7 +2441,13 @@ function App() {
   // then refresh state so the auth alert clears.
   const reconnectClient = (name: string) =>
     withBusy(`reconnect:${name}`, async () => {
-      setState(await api.reconnectRemote(name))
+      try {
+        setState(await api.reconnectRemote(name))
+      } catch (err) {
+        const msg = String(err)
+        if (!msg.includes('AUTH_CANCELLED')) setClientTests((m) => ({ ...m, [name]: { state: 'fail', msg: authMessage(msg, language) } }))
+        return
+      }
       setClientTests((m) => {
         const next = { ...m }
         delete next[name]
@@ -2383,17 +2483,11 @@ function App() {
       setEngineBusy(false)
     }
   }
-  // Check the engine version once when the About tab opens.
-  useEffect(() => {
-    if (settingsOpen && settingsTab === 'about' && !engineInfo && !engineBusy) checkEngine()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settingsOpen, settingsTab])
-
   /* ---- engine unavailable guard ---- */
   if (!state) {
     return (
       <IonApp>
-        <div className="sd-root sd-engine-block" style={{ '--accent': accent } as CSSProperties}>
+        <div className="sd-root sd-engine-block" style={{ '--choice': accent } as CSSProperties}>
           <div className="sd-engine-card">
             <div className="sd-engine-ico"><Logo /></div>
             <h1>{error ? 'SyncDeck başlatılamadı' : 'SyncDeck yükleniyor'}</h1>
@@ -2408,7 +2502,7 @@ function App() {
   if (state && !state.rclonePath) {
     return (
       <IonApp>
-        <div className="sd-root sd-engine-block" style={{ '--accent': accent } as CSSProperties}>
+        <div className="sd-root sd-engine-block" style={{ '--choice': accent } as CSSProperties}>
           <div className="sd-engine-card">
             <div className="sd-engine-ico"><Glyph size={28} sw={1.8}><path d="M12 9v4M12 17h.01" /><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /></Glyph></div>
             <h1>{t.engineUnavailable}</h1>
@@ -2420,68 +2514,121 @@ function App() {
     )
   }
 
-  const logText = running
-    ? `Transferred:   ${progress?.transferred ?? '…'} / ${progress?.total ?? '482 MiB'}, ${progress?.pct ?? 0}%\n↻ ${draft.name} · ${draft.destination} aktarılıyor…`
+  const location = (field: 'source' | 'destination') => {
+    const path = draft[field]
+    const remote = remoteOf(path, remotes)
+    const cloud = !!remote || isCloudSide(path, field === 'source')
+    const missing = cloud && !!path && !remote
+    return { path, remote, cloud, missing }
+  }
+  const missingLocation = location('source').missing || location('destination').missing
+  const locationBox = (field: 'source' | 'destination') => {
+    const { path, remote, cloud, missing } = location(field)
+    const label = field === 'source' ? t.sourceLabel : t.destLabel
+    const name = path.split(/[/\\]/).filter(Boolean).pop()?.replace(/^[^:]+:/, '') || (remote && clientLabel(remote)) || path
+    return (
+      <section className="sd-route__box">
+        <div className="sd-route__head">
+          <strong>{label}</strong>
+          <label className="sd-location">
+            <select aria-label={label + ' · ' + t.wizType} value={cloud ? remote || '?' : ''}
+              onChange={(e) => changeLocation(field, e.target.value)}>
+              <option value="">{t.routeLocal}</option>
+              {cloud && !remote && <option value="?" disabled>{missing ? path.split(':')[0] : t.cloud}</option>}
+              {clients.map((client) => <option key={client.name} value={client.name}>{clientLabel(client.name)}</option>)}
+              <option value="+">{t.newClient}</option>
+            </select>
+            <Glyph size={13}><path d="m6 9 6 6 6-6"/></Glyph>
+          </label>
+        </div>
+        <button className="sd-route__choose" title={path || t.noFolder} onClick={() => cloud ? openPicker(field) : browseLocal(field)}>
+          <LocationArt cloud={cloud} />
+          <span className="sd-route__text"><b dir="auto">{name || t.noFolder}</b>
+            <span dir="ltr">{path || (cloud ? t.browseCloud : t.browse)}</span>
+          </span>
+          <Glyph size={17}><path d="m9 6 6 6-6 6"/></Glyph>
+        </button>
+        {missing && <button className="sd-missing" onClick={() => changeLocation(field, '+')}><WarnIcon size={15}/>{ui.missing} · {path.split(':')[0]}</button>}
+      </section>
+    )
+  }
+  const logText = runningHere
+    ? [t.syncing, progress?.transferred, progress?.total, progress?.speed].filter(Boolean).join(' · ')
     : selectedRun?.output || t.noRun
 
   return (
     <IonApp>
-      <div className="sd-root" style={{ '--accent': accent } as CSSProperties}>
-        <div className="sd-dotfield" aria-hidden="true" />
-
-        {/* ============ TITLE BAR ============ */}
+      <div className="sd-root" style={{ '--choice': accent } as CSSProperties}>
         <header className="sd-titlebar">
-          <div className="sd-traffic">
-            <button className="sd-traffic__dot is-close" onClick={() => api.windowClose()} aria-label={t.winClose} title={t.winClose} />
-            <button className="sd-traffic__dot is-min" onClick={() => api.windowMinimize()} aria-label={t.winMinimize} title={t.winMinimize} />
-            <button className="sd-traffic__dot is-max" onClick={() => api.windowMaximize()} aria-label={t.winMaximize} title={t.winMaximize} />
-          </div>
-          <div className="sd-brand"><Logo /><span className="sd-brand__name">SYNCDECK</span></div>
+          {state.platform === 'darwin' ? <div className="sd-native-space" /> :
+            <div className="sd-traffic">
+              <button className="sd-traffic__dot is-close" onClick={() => api.windowClose()} aria-label={t.winClose} />
+              <button className="sd-traffic__dot is-min" onClick={() => api.windowMinimize()} aria-label={t.winMinimize} />
+              <button className="sd-traffic__dot is-max" onClick={() => api.windowMaximize()} aria-label={t.winMaximize} />
+            </div>}
+          <div className="sd-brand"><Logo /><span>SyncDeck</span></div>
           <div className="sd-titlebar__right">
-            <span className="sd-conn"><span className={`sd-dot sd-dot--pulse${running ? '' : ' is-idle'}`} />{running ? t.connBusy : t.connIdle}</span>
-            <button className="sd-icobtn" onClick={() => openSettings()} title={t.settings} aria-label={t.settings}><GearIcon /></button>
+            <span className="sd-conn"><span className={runningHere || pendingHere ? 'sd-dot sd-dot--pulse' : 'sd-dot'} />
+              {runningHere || pendingHere ? saved?.name ?? t.syncing : t.engineReady}
+            </span>
+            <button className="sd-icobtn" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title={theme === 'dark' ? t.themeLight : t.themeDark} aria-label={theme === 'dark' ? t.themeLight : t.themeDark}>
+              <Glyph size={17}>{theme === 'dark' ? <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></> : <path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>}</Glyph>
+            </button>
           </div>
         </header>
-
-        {/* ============ BODY ============ */}
-        <div className="sd-body">
-          {/* sidebar */}
+        <div className="sd-body" inert={settingsOpen || wizardOpen || pickerOpen}>
           <aside className="sd-side">
-            <div className="sd-side__head"><span>{t.profiles}</span><span className="sd-side__count">{String(profiles.length).padStart(2, '0')}</span></div>
+            <div className="sd-side__head">{t.profiles}<span>{profiles.length}</span>
+
+            </div>
+            <label className="sd-search">
+              <Glyph size={16}><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></Glyph>
+              <input ref={searchRef} type="search" value={query} placeholder={ui.search} aria-label={ui.search}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && visibleProfiles[0] && !busy) switchProfile(visibleProfiles[0]) }} />
+              {!query && <kbd>{state.platform === 'darwin' ? '⌘F' : 'Ctrl F'}</kbd>}
+            </label>
             <div className="sd-side__list">
-              {profiles.map((p) => {
-                const on = p.id === selectedId
+              {visibleProfiles.map((p) => {
+                const run = state.lastRun[p.id]
+                const active = jobs.get(p.id)
+                const cadence = SCHEDULE_PRESETS.find((item) => item.minutes === (p.enabled ? p.intervalMinutes : 0))
                 return (
-                  <button key={p.id} className={`sd-prof${on ? ' is-active' : ''}`} style={{ opacity: p.enabled ? 1 : 0.55 }} onClick={() => selectProfile(p)}>
-                    <span className="sd-prof__icon"><FolderIcon size={16} /></span>
+                  <button key={p.id} className="sd-prof" aria-current={p.id === selectedId} disabled={!!busy} onClick={() => switchProfile(p)} title={p.name + ' · ' + p.destination}>
+                    <span className="sd-prof__icon"><ModeIcon mode={p.mode} size={19}/></span>
                     <span className="sd-prof__text">
                       <span className="sd-prof__name">{p.name}</span>
-                      <span className="sd-prof__remote">{p.destination || t.noFolder}</span>
+                      <span className="sd-prof__remote">{modeTag(p.mode)} · {cadence ? t[cadence.key] : p.intervalMinutes + ' min'}</span>
                     </span>
-                    <span className="sd-prof__tag">{modeTag(p.mode)}</span>
+                    {active ? <span className="ac" aria-label={t.syncing}>{active.pct ?? 0}%</span> : run &&
+                      <span className={'sd-result-icon ' + (run.cancelled ? '' : run.ok ? 'is-good' : 'is-bad')} title={resultLabel(run) + ' · ' + dateLabel(run.finishedAt)} aria-label={resultLabel(run)}>
+                        <Glyph size={15} sw={2}><circle cx="12" cy="12" r="9"/><path d={run.cancelled ? 'M9 12h6' : run.ok ? 'm8 12 3 3 5-6' : 'M12 8v5m0 3h.01'}/></Glyph>
+                      </span>}
                   </button>
                 )
               })}
+              {!visibleProfiles.length && query && <div className="sd-empty">{ui.empty}</div>}
             </div>
-            <div className="sd-side__new">
-              <button className="sl-btn sl-btn--ghost sl-btn--sm" onClick={startNewProfile} style={{ width: '100%', justifyContent: 'center' }}>{t.newProfile}</button>
-            </div>
+            <button className="sl-btn sl-btn--ghost sd-new" title={state.platform === 'darwin' ? '⌘N' : 'Ctrl N'} disabled={!!busy} onClick={() => switchProfile()}>{t.newProfile}</button>
             <div className="sd-side__foot">
-              <span className={`sd-dot${state?.rclonePath ? '' : ' is-idle'}`} style={{ boxShadow: `0 0 0 3px color-mix(in oklch, ${accent} 20%, transparent)` }} />
-              <div className="sd-side__foot-text">
-                <div className="sd-side__foot-title">{state?.rclonePath ? t.engineReady : t.engineMissing}</div>
-                <div className="sd-side__foot-sub">{t.clientCount(clients.length)}</div>
-              </div>
+              <button onClick={() => openSettings('clients')}><CloudIcon />{t.tabClients}<span>{clients.length}</span></button>
+              <button onClick={() => openSettings()}><GearIcon />{t.settings}<kbd>{state.platform === 'darwin' ? '⌘,' : 'Ctrl ,'}</kbd></button>
             </div>
           </aside>
 
-          {/* main editor */}
-          <main className="sd-main">
+          <main className="sd-main" ref={mainRef}>
             <div className="sd-main__inner">
-              {error && (
+              {(error || runError) && (
                 <div className="sd-error" role="alert">
-                  <span>{error}</span>
-                  <button onClick={() => setError(null)} aria-label="Kapat">✕</button>
+                  <span>{error || runError}</span>
+                  <button onClick={() => {
+                    if (error) setError(null)
+                    else if (selectedId) setRunErrors((previous) => {
+                      const next = new Map(previous)
+                      next.delete(selectedId)
+                      return next
+                    })
+                  }} aria-label="Kapat">✕</button>
                 </div>
               )}
 
@@ -2513,95 +2660,76 @@ function App() {
               )}
 
               <div className="sd-editor-head">
-                <div>
-                  <div className="sd-kicker">{t.activeKicker}</div>
-                  <input
-                    className="sd-editor-title sd-editor-title--input"
-                    value={draft.name}
+                <div className="sd-name">
+                  <input ref={titleRef} className="sd-editor-title" value={draft.name} disabled={busy === 'save'}
                     onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-                    placeholder={t.newProfileTitle}
-                    aria-label={t.profileName}
-                    spellCheck={false}
-                  />
-                </div>
-                <div className="sd-editor-actions">
-                  <button className={`sl-btn sl-btn--ghost sl-btn--sm${stopping ? ' sl-btn--force' : ''}`} disabled={!selectedId} onClick={runOrStop}>{stopping ? t.forceStop : running ? t.stop : t.run}</button>
-                  <button className="sl-btn sl-btn--sm" disabled={!canSave || busy === 'save'} onClick={saveProfile}>{t.save}</button>
-                </div>
-              </div>
-
-              {/* source -> dest */}
-              <div className="sd-route">
-                <div className="sl-card sd-route__box">
-                  <div className="sd-route__label"><span className="ac">01</span> {t.sourceLabel} · {srcCloud ? t.routeCloud : t.routeLocal}</div>
-                  <div className="sd-route__val">{draft.source || <span className="muted">{t.noFolder}</span>}</div>
-                  {srcCloud ? (
-                    <button className="sl-btn sl-btn--ghost sl-btn--sm" onClick={() => openPicker('source')}>{t.browseCloud}</button>
-                  ) : (
-                    <button className="sl-btn sl-btn--ghost sl-btn--sm" onClick={() => browseLocal('source')}>{t.browse}</button>
-                  )}
-                </div>
-                <button className="sd-route__arrow" onClick={swapRoute} title={t.swapRoute} aria-label={t.swapRoute}><SwapIcon /></button>
-                <div className="sl-card sd-route__box">
-                  <div className="sd-route__label"><span className="ac">02</span> {t.destLabel} · {dstCloud ? t.routeCloud : t.routeLocal}</div>
-                  <div className="sd-route__val">{draft.destination || <span className="muted">{t.noFolder}</span>}</div>
-                  {dstCloud ? (
-                    <button className="sl-btn sl-btn--ghost sl-btn--sm" onClick={() => openPicker('destination')}>{t.browseCloud}</button>
-                  ) : (
-                    <button className="sl-btn sl-btn--ghost sl-btn--sm" onClick={() => browseLocal('destination')}>{t.browse}</button>
-                  )}
-                </div>
-              </div>
-
-              {/* client selector */}
-              <div className="sd-panel">
-                <div className="sd-panel__label">{t.targetClient}</div>
-                <div className="sd-chips">
-                  {clients.map((c) => {
-                    const on = c.name === activeRemote
-                    return (
-                      <button key={c.name} className={`sd-clientchip${on ? ' is-active' : ''}`} onClick={() => selectClient(c.name)}>
-                        <span className="sd-clientchip__icon"><ProviderGlyph id={c.type} size={18} /></span>
-                        <span className="sd-clientchip__name">{clientLabel(c.name)}</span>
-                        <span className="sd-clientchip__remote">{c.type || c.name}</span>
-                      </button>
-                    )
-                  })}
-                  <button className="sd-clientchip sd-clientchip--add" onClick={addClient}>
-                    <span className="sd-clientchip__plus">+</span>
-                    <span className="sd-clientchip__addlabel">{t.addClient}</span>
+                    placeholder={t.newProfileTitle} aria-label={t.profileName} title={t.profileName} spellCheck={false} />
+                  <button className="sd-icobtn" aria-label={t.profileName} title={t.profileName} onClick={() => titleRef.current?.select()}>
+                    <Glyph size={16}><path d="M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15zM14 5l4 4"/></Glyph>
                   </button>
                 </div>
-              </div>
-
-              {/* mode */}
-              <div className="sd-panel">
-                <div className="sd-panel__label">{t.syncMode}</div>
-                <div className="sd-modes">
-                  {modeCards.map((m) => {
-                    const on = draft.mode === m.id
-                    return (
-                      <button key={m.id} className={`sd-mode${on ? ' is-active' : ''}`} onClick={() => setMode(m.id)}>
-                        <span className="sd-mode__top">
-                          <span className={`sd-radio${on ? ' is-on' : ''}`}><span /></span>
-                          <span className="sd-mode__title">{m.title}</span>
-                          <code className="sd-mode__cmd">{m.cmd}</code>
-                        </span>
-                        <span className="sd-mode__desc">{m.desc}</span>
-                      </button>
-                    )
-                  })}
+                <div className="sd-editor-actions">
+                  {dirty && <button className="sd-icobtn" title={ui.undo} aria-label={ui.undo} disabled={!!busy} onClick={() => setDraft(saved ?? newProfile())}>
+                    <Glyph><path d="M8 5 3 10l5 5M3 10h11a6 6 0 0 1 0 12"/></Glyph>
+                  </button>}
+                  <button className={'sl-btn sd-save' + (dirty || !saved ? '' : ' sl-btn--ghost')} disabled={!canSave || !dirty || !!busy || runningHere || pendingHere} onClick={saveProfile}>{t.save}</button>
+                  {saved && <button className={'sl-btn sd-run' + (runningHere ? ' sl-btn--force' : '')}
+                    disabled={!runningHere && (!!busy || pendingHere || dirty || missingLocation)} onClick={runOrStop}
+                    title={runningHere ? undefined : dirty ? ui.unsaved : missingLocation ? ui.missing : undefined}>
+                    <Glyph size={15}>{runningHere ? <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/> : <path fill="currentColor" d="M6 4q0-2 2-1l13 8q1 1 0 2L8 21q-2 1-2-1z"/>}</Glyph>
+                    {runningHere ? stopping ? t.forceStop : t.stop.replace(/^■\s*/, '') : t.run.replace(/^▶\s*/, '')}
+                  </button>}
                 </div>
               </div>
 
-              {/* options */}
-              <div className="sd-panel">
-                <div className="sd-panel__label">{t.schedule}</div>
-                <div className="sd-sched">
-                  <div className="sd-sched__head">
-                    <span className="sd-sched__title">{t.schedTitle}</span>
-                    <span className="sd-sched__hint">{t.schedHint}</span>
+              <div className="sd-log">
+                <button className="sd-log__head" aria-expanded={showLog} onClick={() => setShowLog(!showLog)}>
+                  <Glyph size={16}><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></Glyph>
+                  {runningHere ? t.liveLog : ui.last}
+                  {runningHere ? <span className="ac">{stopping ? t.stopping : t.syncing} · {progress?.pct ?? 0}%</span>
+                    : selectedRun ? <><span className={selectedRun.cancelled ? '' : selectedRun.ok ? 'is-good' : 'is-bad'}>{resultLabel(selectedRun)}</span><time>{dateLabel(selectedRun.finishedAt)}</time></> : <span>-</span>}
+                  <Glyph size={15}><path d={showLog ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'}/></Glyph>
+                </button>
+                {showLog && (runningHere && liveLog.length > 0 ? (
+                  <div className="sd-log__stream" ref={logStreamRef}>
+                    {liveLog.map((line) => (
+                      <div key={line.id} className={`sd-logline is-${line.status} is-${line.direction}`}>
+                        <span className="sd-logline__mark">
+                          {line.status === 'active' ? (line.direction === 'download' ? '↓' : line.direction === 'upload' ? '↑' : '•')
+                            : line.status === 'done' ? '✓' : line.status === 'error' ? '✗' : '⌫'}
+                        </span>
+                        <span className="sd-logline__name">{line.name}</span>
+                        {line.status === 'active' && <span className="sd-logline__pct">{line.pct}%</span>}
+                      </div>
+                    ))}
                   </div>
+                ) : <pre className="sd-log__pre" dir="ltr">{logText}</pre>)}
+              </div>
+
+              <fieldset className="sd-fields" disabled={busy === 'save' || busy === 'delete'}>
+                <div className="sd-route">
+                  {locationBox('source')}
+                  <button className="sd-route__arrow" onClick={swapRoute} title={t.swapRoute} aria-label={t.swapRoute}><SwapIcon /></button>
+                  {locationBox('destination')}
+                </div>
+
+                <section className="sd-panel">
+                  <h2 className="sd-panel__label">{t.syncMode}</h2>
+                  <div className="sd-modes">
+                    {modeCards.map((m) => (
+                      <button key={m.id} className="sd-mode" aria-pressed={draft.mode === m.id} title={m.desc} onClick={() => setMode(m.id)}>
+                        <ModeIcon mode={m.id} />{m.title}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="sd-mode-hint" role="status">
+                    {['sync', 'move'].includes(draft.mode) ? <WarnIcon size={16}/> : <InfoIcon/>}
+                    {modeCards.find((m) => m.id === draft.mode)?.desc}
+                  </div>
+                </section>
+
+              <section className="sd-panel sd-schedule">
+                <h2 className="sd-panel__label">{ui.schedule}</h2>
                   <div className="sd-sched__opts" role="radiogroup" aria-label={t.schedTitle}>
                     {SCHEDULE_PRESETS.map((p) => (
                       <button
@@ -2615,7 +2743,10 @@ function App() {
                       </button>
                     ))}
                   </div>
-                </div>
+                {!draft.enabled && draft.intervalMinutes > 0 && <div className="sd-mode-hint sd-inactive"><WarnIcon size={16}/>{t.optStartupLabel} · {t.schedManual}</div>}
+              </section>
+              <section className="sd-panel sd-options">
+                <h2 className="sd-panel__label">{ui.options}</h2>
                 <div className="sd-opts">
                   {([
                     { id: 'startup' as const, on: draft.enabled, label: t.optStartupLabel, hint: t.optStartupHint, flag: 'startup' },
@@ -2635,56 +2766,30 @@ function App() {
                         <span className="sd-opt__label">{o.label}</span>
                         <span className="sd-opt__hint">{o.hint}</span>
                       </span>
-                      <code className={`sd-opt__flag${o.on ? ' is-on' : ''}`}>{o.flag === 'startup' ? '@login' : o.flag}</code>
                     </button>
                   ))}
                 </div>
-              </div>
-
-              {/* live log */}
-              <div className="sd-log">
-                <div className="sd-log__head">
-                  <span className={`sd-dot${running ? '' : ' is-idle'}`} />
-                  <span className="sd-log__title">{stopping ? t.stopping : t.liveLog}</span>
-                  {running && liveLog.length > 0 && <span className="sd-log__count">{liveLog.length}</span>}
-                  {!running && selectedRun?.finishedAt && <span className="sd-log__time">{new Date(selectedRun.finishedAt).toLocaleTimeString()}</span>}
-                </div>
-                {running && liveLog.length > 0 ? (
-                  <div className="sd-log__stream" ref={logStreamRef}>
-                    {liveLog.map((line) => (
-                      <div key={line.id} className={`sd-logline is-${line.status} is-${line.direction}`}>
-                        <span className="sd-logline__mark">
-                          {line.status === 'active' ? (line.direction === 'download' ? '↓' : line.direction === 'upload' ? '↑' : '•')
-                            : line.status === 'done' ? '✓'
-                              : line.status === 'error' ? '✗' : '⌫'}
-                        </span>
-                        <span className="sd-logline__name">{line.name}</span>
-                        {line.status === 'active' && <span className="sd-logline__pct">{line.pct}%</span>}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <pre className="sd-log__pre">{logText}</pre>
-                )}
-              </div>
-
-              <div className="sd-delete">
-                <button className="sd-delete__btn" disabled={!selectedId || busy === 'delete'} onClick={deleteProfile}>{t.deleteProfile}</button>
-              </div>
+              </section>
+              </fieldset>
+              {saved && <div className="sd-delete">
+                <button className="sd-delete__btn" disabled={!!busy || runningHere || pendingHere} onClick={deleteProfile}><TrashIcon/>{t.deleteProfile}</button>
+                {dirty && <span role="status">{ui.unsaved}</span>}
+              </div>}
             </div>
           </main>
         </div>
 
         {/* ============ STATUS BAR ============ */}
-        <StatusBar t={t} accent={accent} running={running} stopping={stopping} progress={progress} transferBars={transferBars} />
+        {progress && <StatusBar key={progress.id} t={t} accent={accent} running stopping={stopping}
+          progress={progress} transferBars={liveLog.slice(-TRANSFER_BAR_LIMIT)} />}
 
         {/* ============ SETTINGS ============ */}
         {settingsOpen && (
-          <Overlay onClose={() => setSettingsOpen(false)} label={t.settings}>
+          <Overlay onClose={closeSettings} label={t.settings}>
             <div className="sd-modal sd-modal--settings">
               <div className="sd-modal__head">
                 <span className="sd-modal__title">{t.settings}</span>
-                <button className="sd-icobtn" onClick={() => setSettingsOpen(false)} aria-label="Kapat">✕</button>
+                <button className="sd-icobtn" onClick={closeSettings} aria-label="Kapat">✕</button>
               </div>
               <div className="sd-modal__body sd-settings">
                 <nav className="sd-settings__nav">
@@ -2693,7 +2798,10 @@ function App() {
                     { id: 'clients' as const, label: t.tabClients, icon: <ServerIcon /> },
                     { id: 'about' as const, label: t.tabAbout, icon: <InfoIcon /> },
                   ]).map((tab) => (
-                    <button key={tab.id} className={`sd-settings__tab${settingsTab === tab.id ? ' is-active' : ''}`} onClick={() => setSettingsTab(tab.id)}>
+                    <button key={tab.id} className={`sd-settings__tab${settingsTab === tab.id ? ' is-active' : ''}`} onClick={() => {
+                      setSettingsTab(tab.id)
+                      if (tab.id === 'about' && !engineInfo && !engineBusy) void checkEngine()
+                    }}>
                       {tab.icon}<span>{tab.label}</span>
                     </button>
                   ))}
@@ -2758,7 +2866,7 @@ function App() {
                             const about = clientAbout[c.name]
                             const alert = authAlerts[c.name.replace(/:$/, '')]
                             const reauthBusy = busy === `reconnect:${c.name}`
-                            const testState = test && test.state !== 'idle' ? test.state : 'connected'
+                            const testState = test && test.state !== 'idle' ? test.state : 'untested'
                             // An expired token outranks a stale connection check.
                             const statusState = reauthBusy ? 'busy' : alert ? 'warn' : testState
                             const statusLabel =
@@ -2767,7 +2875,7 @@ function App() {
                                   : testState === 'busy' ? t.wizTesting
                                     : testState === 'ok' ? t.wizTestOk
                                       : testState === 'fail' ? t.wizTestFail
-                                        : t.connected
+                                        : ui.untested
                             return (
                               <div key={c.name} className={`sd-clientrow${alert ? ' is-warn' : ''}`}>
                                 <span className="sd-clientrow__icon"><ProviderGlyph id={c.type} size={22} /></span>
@@ -2778,20 +2886,21 @@ function App() {
                                     <div className="sd-clientrow__quota">{about.free} {t.quotaFree}{about.total ? ` / ${about.total}` : ''}</div>
                                   )}
                                 </div>
-                                <span className={`sd-clientrow__status is-${statusState}`} title={alert ? alert.message : test?.msg}>
+                                <span role="status" className={`sd-clientrow__status is-${statusState}`} title={alert ? alert.message : test?.msg}>
                                   <span className="sd-dot" />{statusLabel}
                                 </span>
                                 <div className="sd-clientrow__actions">
                                   {alert && (
-                                    <button className="sd-rowbtn sd-rowbtn--warn" disabled={reauthBusy} onClick={() => reconnectClient(c.name)}>
-                                      <RefreshIcon /> {t.wizReauthorize}
+                                    <button className="sd-rowbtn sd-rowbtn--warn" onClick={() => reauthBusy ? api.cancelAuthorization() : reconnectClient(c.name)}>
+                                      <RefreshIcon /> {reauthBusy ? t.pickerCancel : t.wizReauthorize}
                                     </button>
                                   )}
-                                  <button className="sd-rowbtn" disabled={test?.state === 'busy'} onClick={() => testClient(c.name)}>{t.testClient}</button>
+                                  <button className="sd-rowbtn" disabled={reauthBusy || test?.state === 'busy'} onClick={() => testClient(c.name)}>{t.testClient}</button>
                                   <button className="sd-rowbtn sd-rowbtn--danger" disabled={busy === `client:${c.name}`} onClick={() => deleteClient(c.name)} aria-label={t.deleteClientLabel} title={t.deleteClientLabel}>
                                     <TrashIcon />
                                   </button>
                                 </div>
+                                {test?.state === 'fail' && test.msg && <div className="sd-test-error" role="alert">{test.msg}</div>}
                               </div>
                             )
                           })}
@@ -2846,14 +2955,14 @@ function App() {
 
         {/* ============ CLIENT WIZARD ============ */}
         {wizardOpen && (
-          <Overlay onClose={() => setWizardOpen(false)} label={t.wizStep1}>
+          <Overlay onClose={closeWizard} label={t.wizStep1}>
             <div className="sd-modal sd-modal--wizard">
               <div className="sd-modal__head">
                 <div>
                   <div className="sd-modal__kicker">{t.wizStepOf(wizStep)}</div>
                   <div className="sd-modal__title sd-modal__title--sm">{[t.wizStep1, t.wizStep2, t.wizStep3][wizStep - 1]}</div>
                 </div>
-                <button className="sd-icobtn" onClick={() => setWizardOpen(false)} aria-label="Kapat">✕</button>
+                <button className="sd-icobtn" onClick={closeWizard} aria-label="Kapat">✕</button>
               </div>
               <div className="sd-wizrail">{[1, 2, 3].map((n) => <span key={n} style={{ background: n <= wizStep ? accent : 'var(--line-soft)' }} />)}</div>
               <div className="sd-modal__body sd-wiz__body">
@@ -2907,6 +3016,7 @@ function App() {
                         <input
                           className="sl-input"
                           type={f.secret ? 'password' : 'text'}
+                          disabled={wizAuthBusy}
                           value={wizFields[f.key] || ''}
                           onChange={(e) => setWizField(f.key, e.target.value)}
                           placeholder={f.ph}
@@ -2918,14 +3028,25 @@ function App() {
                     <div className="sd-wiz__note"><span className="sd-wiz__note-icon"><ShieldIcon /></span><span>{providerCfg.oauth ? t.wizOauthNote : t.wizCredNote}</span></div>
                     <div className="sd-wiz__auth">
                       {providerCfg.oauth ? (
-                        <button className="sl-btn sl-btn--ghost sl-btn--sm" disabled={wizAuthBusy} onClick={authorizeWizard}>
-                          {wizAuthBusy ? t.wizAuthorizing : wizToken ? t.wizReauthorize : t.wizAuthorize}
+                        <button className="sl-btn sl-btn--ghost sl-btn--sm" onClick={() => wizAuthBusy ? api.cancelAuthorization() : authorizeWizard()}>
+                          {wizAuthBusy ? t.pickerCancel : wizToken ? t.wizReauthorize : t.wizAuthorize}
                         </button>
                       ) : (
                         <button className="sl-btn sl-btn--ghost sl-btn--sm" disabled={wizTest.state === 'busy' || !wizReady} onClick={testWizard}>
                           {wizTest.state === 'busy' ? t.wizTesting : t.wizTest}
                         </button>
                       )}
+                      {!wizAuthBusy && wizType === 'onedrive' && !wizToken && (
+                        <button className="sl-btn sl-btn--ghost sl-btn--sm" onClick={() => authorizeWizard(true)}>
+                          {language === 'tr' ? 'Gizli pencere için bağlantı kopyala' : 'Copy link for private window'}
+                        </button>
+                      )}
+                      {wizAuthBusy && wizType === 'onedrive' && <>
+                        <button className="sl-btn sl-btn--ghost sl-btn--sm" onClick={async () => setLinkCopied(await api.copyAuthorizationLink())}>
+                          {linkCopied ? (language === 'tr' ? 'Kopyalandı' : 'Copied') : (language === 'tr' ? 'Giriş bağlantısını kopyala' : 'Copy sign-in link')}
+                        </button>
+                        <span className="sd-wiz__status">{language === 'tr' ? 'Microsoft çerez hatası verirse iptal et. Gizli pencere için yeni bağlantı kopyala ve orada aç.' : 'For a Microsoft cookie error, cancel and retry. Open the fresh link in a private window.'}</span>
+                      </>}
                       {wizTest.state !== 'idle' && (
                         <span className={`sd-wiz__status is-${wizTest.state}`} title={wizTest.msg}>
                           {wizTest.state === 'busy'
@@ -2956,7 +3077,7 @@ function App() {
                 <div className="sd-wiz__cli-head"><span>{t.engineCmd}</span><span className="sd-wiz__cli-rule" /><span className="ac">{t.runsInBg}</span></div>
                 <pre className="sd-wiz__cli-pre">{wizCli}</pre>
                 <div className="sd-wiz__nav">
-                  <button className="sl-btn sl-btn--quiet sl-btn--sm" style={{ visibility: wizStep > 1 ? 'visible' : 'hidden' }} onClick={() => setWizStep((s) => Math.max(1, s - 1))}>{t.back}</button>
+                  <button className="sl-btn sl-btn--quiet sl-btn--sm" style={{ visibility: wizStep > 1 ? 'visible' : 'hidden' }} disabled={wizAuthBusy || busy === 'wizard'} onClick={() => setWizStep((s) => Math.max(1, s - 1))}>{t.back}</button>
                   <button className="sl-btn sl-btn--sm" disabled={(wizStep === 1 && !wizType) || (wizStep === 2 && !wizReady) || busy === 'wizard'} onClick={wizNext}>{wizStep === 3 ? t.create : t.next}</button>
                 </div>
               </div>
@@ -3024,7 +3145,7 @@ function App() {
                 <div className="sd-picker__path">{pickerRemote}{pickerStack.join('/')}</div>
                 <div className="sd-picker__actions">
                   <button className="sl-btn sl-btn--quiet sl-btn--sm" onClick={() => setPickerOpen(false)}>{t.pickerCancel}</button>
-                  <button className="sl-btn sl-btn--sm" onClick={confirmPicker}>{t.pickerConfirm}</button>
+                  <button className="sl-btn sl-btn--sm" disabled={pickerBusy || pickerMkdirBusy || !!pickerError} onClick={confirmPicker}>{t.pickerConfirm}</button>
                 </div>
               </div>
             </div>

@@ -206,6 +206,10 @@ private struct ClientForm: View {
         .navigationTitle(providerName)
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(phase == .creating)
+        .navigationBarBackButtonHidden(phase == .creating)
+        .onDisappear {
+            if oauth && phase == .creating { OAuthBroker.shared.cancel() }
+        }
         .onAppear {
             if name.isEmpty { name = suggestedName() }
             if values.isEmpty, let prefill = preset?.prefill { values = prefill }
@@ -389,7 +393,7 @@ private struct ClientForm: View {
 
     private func create() async {
         let target = cleanName
-        guard !target.isEmpty else { return }
+        guard phase != .creating, phase != .testing, !target.isEmpty else { return }
         if store.clients.contains(where: { $0.name == target }) {
             phase = .invalid(String(localized: "A client named \(target) already exists."))
             return
@@ -399,31 +403,42 @@ private struct ClientForm: View {
             await test()
             if case .failed = testResult { return }
         }
+        guard !oauth || OAuthBroker.shared.begin() else {
+            phase = .failed("AUTH_BUSY")
+            return
+        }
         phase = .creating
-        if oauth { OAuthBroker.shared.begin() }
         defer { if oauth { OAuthBroker.shared.end() } }
         do {
             createdName = target
             question = try await RemoteService.create(name: target, type: type.id, parameters: parameters)
-            if question == nil { await finish() } else { phase = .editing }
+            if question == nil { await finish() } else { phase = .editing; await store.reloadClients() }
         } catch {
-            // A half-created OAuth remote has no token; don't leave it behind.
-            try? await RemoteService.delete(target)
+            // A successful sign-in can be followed by failed drive discovery.
+            // Retain that token so setup can resume without signing in twice.
+            if oauth, !(await RemoteService.configSection(target))["token", default: ""].isEmpty {
+                await store.reloadClients()
+            } else {
+                try? await RemoteService.delete(target)
+            }
             createdName = nil
-            phase = .failed(error.localizedDescription)
+            phase = .failed((oauth ? OAuthBroker.shared.failure : nil) ?? error.localizedDescription)
         }
     }
 
     private func respond(_ answer: String, to current: RemoteService.ConfigQuestion, name: String) async {
+        guard !oauth || OAuthBroker.shared.begin() else {
+            phase = .failed("AUTH_BUSY")
+            return
+        }
         phase = .creating
-        if oauth { OAuthBroker.shared.begin() }
         defer { if oauth { OAuthBroker.shared.end() } }
         do {
             question = try await RemoteService.reply(name: name, question: current, result: answer)
-            if question == nil { await finish() } else { phase = .editing }
+            if question == nil { await finish() } else { phase = .editing; await store.reloadClients() }
         } catch {
             question = nil
-            phase = .failed(RcloneArgs.firstMeaningfulLine(error.localizedDescription))
+            phase = .failed((oauth ? OAuthBroker.shared.failure : nil) ?? RcloneArgs.firstMeaningfulLine(error.localizedDescription))
         }
     }
 

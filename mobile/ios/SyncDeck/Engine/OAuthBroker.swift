@@ -23,6 +23,9 @@ final class OAuthBroker: NSObject {
     typealias URLResolver = (URL) async -> URL
 
     private(set) var authURL: URL?
+    private(set) var failure: String?
+    private var timer: Task<Void, Never>?
+    private let timeout: Duration
     private var subscription: UUID?
     private var flowID: UUID?
     private var browserID: UUID?
@@ -31,26 +34,37 @@ final class OAuthBroker: NSObject {
     private let resolveURL: URLResolver
     private let sendCancellation: (URL) -> Void
 
-    init(sessionFactory: SessionFactory? = nil,
+    init(timeout: Duration = .seconds(300), sessionFactory: SessionFactory? = nil,
          resolveURL: @escaping URLResolver = OAuthBroker.providerURL,
          sendCancellation: @escaping (URL) -> Void = { URLSession.shared.dataTask(with: $0).resume() }) {
+        self.timeout = timeout
         self.sessionFactory = sessionFactory
         self.resolveURL = resolveURL
         self.sendCancellation = sendCancellation
         super.init()
     }
 
-    func begin() {
-        guard subscription == nil else { return }
+    @discardableResult
+    func begin() -> Bool {
+        guard subscription == nil else { return false }
+        failure = nil
         authURL = nil
         let id = UUID()
         flowID = id
         subscription = EngineLog.shared.subscribe { [weak self] line in
             Task { @MainActor in self?.receive(line, flow: id) }
         }
+        timer = Task { [weak self, timeout] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard self?.flowID == id else { return }
+            self?.cancel(reason: "AUTH_TIMEOUT")
+        }
+        return true
     }
 
     func end() {
+        timer?.cancel()
+        timer = nil
         if let subscription { EngineLog.shared.unsubscribe(subscription) }
         subscription = nil
         flowID = nil
@@ -58,7 +72,10 @@ final class OAuthBroker: NSObject {
     }
 
     /// Send refusal only while the engine is still waiting for the callback.
-    func cancel() {
+    func cancel(reason: String = "AUTH_CANCELLED") {
+        guard flowID != nil, failure == nil else { return }
+        failure = reason
+        timer?.cancel()
         let target = authURL.flatMap(Self.cancellationURL)
         closeBrowser()
         if let target { sendCancellation(target) }
@@ -67,8 +84,14 @@ final class OAuthBroker: NSObject {
     func receive(_ line: String, flow: UUID? = nil) {
         guard let current = flowID, flow == nil || flow == current else { return }
         if Self.receivedCode(line), authURL != nil {
+            timer?.cancel()
             closeBrowser()
         } else if let url = Self.extractAuthURL(line), authURL == nil {
+            // Cancellation can arrive before the engine prints its URL.
+            if failure != nil {
+                if let target = Self.cancellationURL(url) { sendCancellation(target) }
+                return
+            }
             authURL = url
             let id = UUID()
             browserID = id
@@ -115,7 +138,7 @@ final class OAuthBroker: NSObject {
     }
 
     nonisolated static func extractAuthURL(_ line: String) -> URL? {
-        guard let range = line.range(of: #"http://127\.0\.0\.1:\d+/auth\?state=[A-Za-z0-9_\-]+"#, options: .regularExpression)
+        guard let range = line.range(of: #"http://127\.0\.0\.1:53682/auth\?state=[A-Za-z0-9_\-]+(?=\s|$)"#, options: .regularExpression)
         else { return nil }
         return URL(string: String(line[range]))
     }

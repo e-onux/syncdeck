@@ -14,11 +14,23 @@ final class OneDriveStateIntegrationTests: XCTestCase {
         ])
         XCTAssertNil(RemoteService.parseQuestion(out))
         defer { Task { try? await RemoteService.delete(name) } }
-        let finish = try await RcloneEngine.shared.call("config/update", [
-            "name": name, "parameters": ["drive_id": "verified-drive", "drive_type": "personal"],
-            "opt": ["nonInteractive": true, "continue": true, "state": "driveid_final_end", "result": "true"],
+        let settings = try await RcloneEngine.shared.call("config/update", [
+            "name": name, "parameters": ["config_refresh_token": "false"],
+            "opt": ["nonInteractive": true],
         ])
-        XCTAssertNil(RemoteService.parseQuestion(finish))
+        let question = try XCTUnwrap(RemoteService.parseQuestion(settings))
+        XCTAssertEqual(question.option.name, "config_type")
+        let retry = try await RemoteService.settle(name: name, question) { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        XCTAssertEqual(retry?.error, "NETWORK_UNAVAILABLE")
+        XCTAssertEqual(retry?.hasOption, false)
+        let unchanged = await RemoteService.configSection(name)
+        XCTAssertEqual(unchanged["drive_id"], "old-drive")
+        let finish = try await RemoteService.settle(name: name, question) { _ in
+            OneDriveSetup.Drive(id: "verified-drive", type: "personal")
+        }
+        XCTAssertNil(finish)
         let saved = await RemoteService.configSection(name)
         XCTAssertEqual(saved["drive_id"], "verified-drive")
         XCTAssertEqual(saved["drive_type"], "personal")

@@ -120,4 +120,35 @@ final class OAuthBrokerTests: XCTestCase {
         XCTAssertFalse(OAuthBroker.receivedCode("Got code from unvalidated callback"))
         XCTAssertNil(OAuthBroker.extractAuthURL("https://example.com/auth?state=abc"))
     }
+    func testTimeoutReservesPortUntilOwnerFinishes() async throws {
+        var requests: [URL] = []
+        let broker = OAuthBroker(timeout: .milliseconds(40), sessionFactory: { _, done in
+            Session(completion: done)
+        }, resolveURL: { $0 }, sendCancellation: { requests.append($0) })
+        XCTAssertTrue(broker.begin())
+        XCTAssertFalse(broker.begin())
+        broker.receive(local.absoluteString)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(broker.failure, "AUTH_TIMEOUT")
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertFalse(broker.begin())
+        broker.end()
+        XCTAssertTrue(broker.begin())
+        XCTAssertNil(broker.failure)
+        broker.cancel()
+        broker.receive(local.absoluteString)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertNil(broker.authURL)
+        broker.end()
+    }
+
+    func testTransientFailureDoesNotExpireSession() {
+        for error in ["couldn't fetch token: no such host", "oauth2: cannot fetch token: HTTP 429",
+                      "failed to get token: activityLimitReached", "throttledRequest"] {
+            XCTAssertFalse(RcloneArgs.isAuthError(error))
+            XCTAssertNotEqual(Friendly.error(error), Friendly.error("invalid_grant"))
+        }
+        XCTAssertTrue(RcloneArgs.isAuthError("OneDrive HTTP 401"))
+        XCTAssertNil(OAuthBroker.extractAuthURL("http://127.0.0.1:1234/auth?state=bad"))
+    }
 }

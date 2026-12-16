@@ -62,17 +62,29 @@ enum Friendly {
         if has("stopped by user", String(localized: "Stopped by user.").lowercased(), "context canceled") {
             return String(localized: "Stopped.")
         }
+        if has("auth_timeout") { return String(localized: "Sign-in timed out. Try again.") }
+        if has("auth_busy", "address already in use", "auth_port_busy") {
+            return String(localized: "Another sign-in is in progress. Close it and retry.")
+        }
+        if has("auth_cancelled", "oauth authentication was cancelled") { return String(localized: "Stopped.") }
+        if RcloneArgs.isThrottled(text) {
+            var message = String(localized: "Too many requests. Try again later.")
+            if let range = text.range(of: #"retry-after:\s*\d+"#, options: .regularExpression),
+               let delay = Int(text[range].filter(\.isNumber)), delay > 0 {
+                message += " " + RcloneArgs.humanDuration(Double(delay))
+            }
+            return message
+        }
         if RcloneArgs.isAuthError(raw) && !has("401 unauthorized: ", "password") {
             return String(localized: "The sign-in has expired. Sign in again to continue.")
         }
         if has("401", "unauthorized", "authentication failed", "permission denied (publickey", "login incorrect", "530 ") {
             return String(localized: "The user name or password is not accepted.")
         }
-        if has("no such host", "network is unreachable", "not connected to the internet", "connection refused",
-               "i/o timeout", "timed out", "tls handshake", "no route to host", "connection reset") {
+        if RcloneArgs.networkFailure(text) {
             return String(localized: "The server cannot be reached. Check the internet connection and the address.")
         }
-        if has("objecthandle is invalid", "rooturl not set") {
+        if has("onedrive_setup", "objecthandle is invalid", "rooturl not set") {
             return String(localized: "OneDrive could not open this drive. Open OneDrive in your browser once, then try again.")
         }
         if has("directory not found", "object not found", "not found", "404") {

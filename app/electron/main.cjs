@@ -1,4 +1,8 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, dialog, ipcMain, shell, clipboard } = require('electron');
+const { authorizationSession, primaryDrive } = require('./lib/authorization.cjs');
+const authorization = authorizationSession();
+const { withSyncLock, updateConfig } = require('./lib/sync-lock.cjs');
+const scheduler = require('./scheduler-runner.cjs');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
@@ -12,9 +16,6 @@ const {
   progressFromStats,
   fileEventFromLogEntry,
   parseStats,
-  isProfileDue,
-  detectAuthError,
-  firstMeaningfulLine,
   parseVersion,
   compareVersions,
   matchAdvisories,
@@ -71,9 +72,8 @@ async function readConfig() {
   }
 }
 
-async function writeConfig(config) {
-  await fs.mkdir(path.dirname(configPath()), { recursive: true });
-  await fs.writeFile(configPath(), JSON.stringify(config, null, 2));
+function updateSettings(change) {
+  return updateConfig(app.getPath('userData'), defaultConfig, change);
 }
 
 async function appState() {
@@ -207,56 +207,6 @@ function looksRemotePath(value) {
   return /^[^/\\\s][^:]*:/.test(text);
 }
 
-// The remote (client) names referenced by a profile's source/destination, e.g.
-// "gdrive:Backups" -> "gdrive". Used to attribute auth failures to a client.
-function remoteNamesFromProfile(profile) {
-  return [profile && profile.source, profile && profile.destination]
-    .filter(looksRemotePath)
-    .map((value) => String(value).split(':')[0].trim())
-    .filter(Boolean);
-}
-
-// Persist a "needs re-authorization" alert for every remote a failing profile
-// touches. Re-reads config so a concurrent run isn't clobbered.
-async function flagAuthAlert(profile, message) {
-  const names = remoteNamesFromProfile(profile);
-  if (!names.length) return;
-  const config = await readConfig();
-  config.authAlerts = config.authAlerts || {};
-  const detectedAt = new Date().toISOString();
-  const summary = firstMeaningfulLine(message);
-  for (const name of names) {
-    config.authAlerts[name] = { message: summary, detectedAt };
-  }
-  await writeConfig(config);
-}
-
-// Drop auth alerts for the remotes a profile touches (after a successful run or
-// a successful reconnect, auth is healthy again).
-async function clearAuthAlertsForProfile(profile) {
-  const names = remoteNamesFromProfile(profile);
-  if (!names.length) return;
-  const config = await readConfig();
-  if (!config.authAlerts) return;
-  let changed = false;
-  for (const name of names) {
-    if (config.authAlerts[name]) {
-      delete config.authAlerts[name];
-      changed = true;
-    }
-  }
-  if (changed) await writeConfig(config);
-}
-
-// Inspect a run result/error and record or clear the auth alert accordingly.
-async function reconcileAuthAlert(profile, { ok, output }) {
-  if (ok) {
-    await clearAuthAlertsForProfile(profile);
-  } else if (detectAuthError(output)) {
-    await flagAuthAlert(profile, output);
-  }
-}
-
 function transferDirection(profile) {
   const sourceRemote = looksRemotePath(profile.source);
   const destinationRemote = looksRemotePath(profile.destination);
@@ -269,7 +219,7 @@ function transferDirection(profile) {
 const runningJobs = new Map();
 
 function killChild(child, force = false) {
-  if (!child || child.killed) return;
+  if (!child || child.exitCode != null || child.signalCode != null) return;
   if (process.platform === 'win32') {
     // SIGINT is unreliable on Windows; kill the whole process tree.
     spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
@@ -729,6 +679,14 @@ async function createRemote(remoteInput) {
   // An OAuth token captured by the wizard, store it and skip the local browser flow.
   if (remote.token) args.push('token', remote.token, 'config_is_local', 'false');
   args.push(...splitArgs(remote.extraArgs));
+  if (remote.type === 'onedrive' && remote.token) {
+    const settings = Object.fromEntries(remote.options.map(({ key, value }) => [key, value]));
+    if (!settings.drive_id && !settings.tenant_url && settings.client_credentials !== 'true') {
+      const drive = await primaryDrive(remote.token, settings.region || 'global');
+      // Complete the pinned OneDrive config state with the verified drive.
+      args.push('drive_id', drive.id, 'drive_type', drive.type, '--state', 'driveid_final_end', '--result', 'true');
+    }
+  }
   // Store any password-type fields obscured (rclone's expected format).
   args.push('--obscure', '--non-interactive');
 
@@ -762,27 +720,15 @@ async function authorizeRemote(payload) {
   if (clientId) args.push(clientId);
   if (clientSecret) args.push(clientSecret);
 
-  return new Promise((resolve, reject) => {
-    const child = spawn(rclone, args, { env: process.env });
-    runningJobs.set('__authorize__', { cancelled: false, child });
-    let buffer = '';
-    const collect = (chunk) => {
-      buffer += chunk.toString();
-    };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    child.on('error', (error) => {
-      runningJobs.delete('__authorize__');
-      reject(error);
+  if (type === 'onedrive') {
+    args.push('--auth-no-open-browser');
+    return authorization.run(rclone, args, async (url) => {
+      if (!payload.copyOnly) return shell.openExternal(url);
+      clipboard.writeText(url);
+      emitToWindow('remote:auth-copied', {});
     });
-    child.on('close', (code) => {
-      runningJobs.delete('__authorize__');
-      const match = buffer.match(/--->\s*([\s\S]*?)\s*<---/);
-      const token = match ? match[1].trim() : '';
-      if (token) resolve(token);
-      else reject(new Error(buffer.trim() || `Yetkilendirme tamamlanamadı (kod ${code}).`));
-    });
-  });
+  }
+  return authorization.run(rclone, args);
 }
 
 // Reachability check. Accepts a saved remote name (`work:`) or an on-the-fly
@@ -838,33 +784,10 @@ async function reconnectRemote(name) {
   const clean = String(name || '').trim().replace(/:$/, '');
   if (!clean) throw new Error('Geçersiz istemci adı.');
 
-  return new Promise((resolve, reject) => {
-    const child = spawn(rclone, ['config', 'reconnect', `${clean}:`, '--auto-confirm'], { env: process.env });
-    runningJobs.set('__reconnect__', { cancelled: false, child });
-    let output = '';
-    const collect = (chunk) => {
-      output += chunk.toString();
-    };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    child.on('error', (error) => {
-      runningJobs.delete('__reconnect__');
-      reject(error);
-    });
-    child.on('close', async (code) => {
-      runningJobs.delete('__reconnect__');
-      if (code === 0) {
-        // Auth is healthy again, clear any pending alert for this remote.
-        const config = await readConfig();
-        if (config.authAlerts && config.authAlerts[clean]) {
-          delete config.authAlerts[clean];
-          await writeConfig(config);
-        }
-        resolve(output.trim());
-      } else {
-        reject(new Error(output.trim().split(/\r?\n/).pop() || `Yeniden yetkilendirme başarısız (kod ${code}).`));
-      }
-    });
+  await authorization.run(rclone, ['config', 'reconnect', clean + ':', '--auto-confirm']);
+  updateSettings((config) => {
+    if (!config.authAlerts?.[clean]) return false;
+    delete config.authAlerts[clean];
   });
 }
 
@@ -916,9 +839,7 @@ function plistEscape(value) {
 }
 
 async function setLaunchAgent(enabled) {
-  const config = await readConfig();
-  config.launchAtLogin = enabled;
-  await writeConfig(config);
+  updateSettings((config) => { config.launchAtLogin = enabled; });
 
   if (process.platform !== 'darwin') {
     app.setLoginItemSettings({
@@ -991,44 +912,6 @@ ${argsXml}
   spawnSync('/bin/launchctl', ['bootstrap', launchDomain, launchAgentPath()]);
 }
 
-async function runStartupSyncs() {
-  const config = await readConfig();
-  const enabledProfiles = config.profiles.filter((profile) => profile.enabled);
-
-  for (const profile of enabledProfiles) {
-    try {
-      const needsResync = profile.mode === 'bisync' && !(config.bisyncReady && config.bisyncReady[profile.id]);
-      const runProfile = needsResync ? withExtraArg(profile, '--resync') : profile;
-      let result;
-      try {
-        result = await runRcloneProfile(runProfile);
-      } catch (error) {
-        if (profile.mode !== 'bisync' || needsResync || !needsBisyncResync(error)) throw error;
-        result = await runRcloneProfile(withExtraArg(profile, '--resync'));
-      }
-      config.lastRun[profile.id] = { ok: true, ...result };
-      if (profile.mode === 'bisync') config.bisyncReady = { ...(config.bisyncReady || {}), [profile.id]: true };
-      for (const name of remoteNamesFromProfile(profile)) {
-        if (config.authAlerts && config.authAlerts[name]) delete config.authAlerts[name];
-      }
-    } catch (error) {
-      config.lastRun[profile.id] = {
-        ok: false,
-        finishedAt: new Date().toISOString(),
-        output: error.message,
-      };
-      if (detectAuthError(error.message)) {
-        config.authAlerts = config.authAlerts || {};
-        const detectedAt = new Date().toISOString();
-        const summary = firstMeaningfulLine(error.message);
-        for (const name of remoteNamesFromProfile(profile)) config.authAlerts[name] = { message: summary, detectedAt };
-      }
-    }
-  }
-
-  await writeConfig(config);
-}
-
 function emitToWindow(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     try {
@@ -1039,53 +922,28 @@ function emitToWindow(channel, payload) {
   }
 }
 
-// Run every profile whose schedule is due right now. Config is re-read before
-// each write so a concurrent manual run isn't clobbered. Optionally streams
-// progress to the open window so background syncs still show in the status bar.
-async function runDueProfiles({ emitProgress = false } = {}) {
-  const snapshot = await readConfig();
-  const now = Date.now();
-  const due = snapshot.profiles.filter(
-    (profile) => isProfileDue(profile, snapshot.lastRun[profile.id], now) && !runningJobs.has(profile.id),
-  );
-  let ran = false;
-
-  for (const profile of due) {
-    ran = true;
-    const jobControl = { cancelled: false, child: null };
-    runningJobs.set(profile.id, jobControl);
-    if (emitProgress) emitToWindow('sync:progress', { id: profile.id, running: true, pct: 0 });
-    let record;
-    let bisyncOk = false;
-    try {
-      const needsResync = profile.mode === 'bisync' && !(snapshot.bisyncReady && snapshot.bisyncReady[profile.id]);
-      const runProfile = needsResync ? withExtraArg(profile, '--resync') : profile;
-      const onProgress = emitProgress
-        ? (stats) => emitToWindow('sync:progress', { id: profile.id, running: true, ...stats })
-        : undefined;
-      let result;
+function runDueProfiles({ emitProgress = false, startup = false } = {}) {
+  return scheduler.runDueProfiles({
+    readConfig,
+    update: updateSettings,
+    startup,
+    lock: (id, run) => withSyncLock(app.getPath('userData'), id, run),
+    async runProfile(profile) {
+      const id = profile.id;
+      const job = { cancelled: false, child: null };
+      runningJobs.set(id, job);
+      const send = (payload) => {
+        if (emitProgress) emitToWindow('sync:progress', { id, ...payload });
+      };
+      send({ running: true, pct: 0 });
       try {
-        result = await runRcloneProfile(runProfile, onProgress, jobControl);
-      } catch (error) {
-        if (profile.mode !== 'bisync' || needsResync || !needsBisyncResync(error)) throw error;
-        result = await runRcloneProfile(withExtraArg(profile, '--resync'), onProgress, jobControl);
+        return await runRcloneProfile(profile, (stats) => send({ running: true, ...stats }), job);
+      } finally {
+        runningJobs.delete(id);
+        send({ running: false });
       }
-      record = { ok: result.code === 0, ...result };
-      bisyncOk = profile.mode === 'bisync' && result.code === 0;
-    } catch (error) {
-      record = { ok: false, finishedAt: new Date().toISOString(), output: error.message };
-    } finally {
-      runningJobs.delete(profile.id);
-      if (emitProgress) emitToWindow('sync:progress', { id: profile.id, running: false });
-    }
-    const fresh = await readConfig();
-    fresh.lastRun[profile.id] = record;
-    if (bisyncOk) fresh.bisyncReady = { ...(fresh.bisyncReady || {}), [profile.id]: true };
-    await writeConfig(fresh);
-    await reconcileAuthAlert(profile, { ok: record.ok, output: record.output });
-  }
-
-  return ran;
+    },
+  });
 }
 
 // Headless daemon entry point (--run-scheduled): run due profiles, then quit.
@@ -1114,10 +972,10 @@ async function createWindow() {
     minWidth: 900,
     minHeight: 640,
     title: APP_NAME,
-    // Frameless: SyncDeck draws its own title bar + traffic-light controls so the
-    // chrome matches the design across macOS/Windows/Linux.
-    frame: false,
-    backgroundColor: '#0b0f0e',
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hidden', trafficLightPosition: { x: 17, y: 17 } }
+      : { frame: false }),
+    backgroundColor: '#171a20',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -1126,8 +984,11 @@ async function createWindow() {
   });
 
   mainWindow = win;
+  win.webContents.on('render-process-gone', () => authorization.cancel());
+  win.webContents.on('did-start-loading', () => authorization.cancel());
   // Closing hides to the tray instead of quitting (real quit sets app.isQuitting).
   win.on('close', (event) => {
+    authorization.cancel();
     if (!app.isQuitting) {
       event.preventDefault();
       win.hide();
@@ -1208,23 +1069,29 @@ ipcMain.handle('dialog:choose-folder', async () => {
 
 ipcMain.handle('profile:save', async (_event, rawProfile) => {
   const profile = normalizeProfile(rawProfile);
-  const config = await readConfig();
-  const existingIndex = config.profiles.findIndex((item) => item.id === profile.id);
-  if (existingIndex >= 0) config.profiles[existingIndex] = profile;
-  else config.profiles.push(profile);
-  await writeConfig(config);
+  updateSettings((config) => {
+    const existingIndex = config.profiles.findIndex((item) => item.id === profile.id);
+    if (existingIndex >= 0) config.profiles[existingIndex] = profile;
+    else config.profiles.push(profile);
+  });
   return appState();
 });
 
 ipcMain.handle('profile:delete', async (_event, id) => {
-  const config = await readConfig();
-  config.profiles = config.profiles.filter((profile) => profile.id !== id);
-  delete config.lastRun[id];
-  await writeConfig(config);
+  updateSettings((config) => {
+    config.profiles = config.profiles.filter((profile) => profile.id !== id);
+    delete config.lastRun[id];
+  });
   return appState();
 });
 
-ipcMain.handle('sync:run', async (event, id) => {
+ipcMain.handle('sync:run', (event, id) =>
+  withSyncLock(app.getPath('userData'), id, () => runManualSync(event, id), () => {
+    throw new Error('Bu profil zaten çalışıyor.');
+  }),
+);
+
+async function runManualSync(event, id) {
   const config = await readConfig();
   const profile = config.profiles.find((item) => item.id === id);
   if (!profile) throw new Error('Profil bulunamadı.');
@@ -1251,22 +1118,17 @@ ipcMain.handle('sync:run', async (event, id) => {
       emit({ running: true, pct: 0 });
       result = await runRcloneProfile(withExtraArg(profile, '--resync'), (stats) => emit({ running: true, ...stats }), jobControl);
     }
-    config.lastRun[id] = { ok: result.code === 0, ...result };
-    if (profile.mode === 'bisync' && result.code === 0) {
-      config.bisyncReady = { ...(config.bisyncReady || {}), [id]: true };
-    }
-    await writeConfig(config);
-    if (!result.cancelled) await reconcileAuthAlert(profile, { ok: result.code === 0, output: result.output });
-    emit({ running: false, pct: result.cancelled ? undefined : 100 });
+    updateSettings((config) => scheduler.saveResult(config, profile, { ok: result.code === 0, ...result }));
     return appState();
   } catch (error) {
-    emit({ running: false });
-    await reconcileAuthAlert(profile, { ok: false, output: error.message });
+    const record = { ok: false, output: error.message, finishedAt: new Date().toISOString() };
+    updateSettings((config) => scheduler.saveResult(config, profile, record));
     throw error;
   } finally {
+    emit({ running: false });
     runningJobs.delete(id);
   }
-});
+}
 
 ipcMain.handle('sync:cancel', async (_event, id, force = false) => {
   const job = runningJobs.get(id);
@@ -1309,6 +1171,13 @@ ipcMain.handle('remote:create', async (_event, remote) => {
   return appState();
 });
 
+ipcMain.handle('remote:copy-auth-link', () => {
+  const url = authorization.currentLink();
+  if (!url) return false;
+  clipboard.writeText(url);
+  return true;
+});
+ipcMain.handle('remote:cancel-auth', () => authorization.cancel());
 ipcMain.handle('remote:authorize', async (_event, payload) => authorizeRemote(payload || {}));
 
 ipcMain.handle('remote:test', async (_event, target) => testRemote(target));
@@ -1326,11 +1195,11 @@ ipcMain.handle('remote:reconnect', async (_event, name) => {
 });
 
 ipcMain.handle('advisory:dismiss', async (_event, id) => {
-  const config = await readConfig();
-  const dismissed = new Set(config.dismissedAdvisories || []);
-  dismissed.add(String(id));
-  config.dismissedAdvisories = [...dismissed];
-  await writeConfig(config);
+  updateSettings((config) => {
+    const dismissed = new Set(config.dismissedAdvisories || []);
+    dismissed.add(String(id));
+    config.dismissedAdvisories = [...dismissed];
+  });
   return appState();
 });
 
@@ -1388,7 +1257,7 @@ if (process.argv.includes('--self-test')) {
   });
 } else if (process.argv.includes('--run-startup-syncs')) {
   app.whenReady().then(async () => {
-    await runStartupSyncs();
+    await runDueProfiles({ startup: true });
     app.quit();
   });
 } else {
@@ -1400,6 +1269,7 @@ if (process.argv.includes('--self-test')) {
   app.on('activate', showMainWindow);
   // A real quit (Cmd+Q, app menu, tray "Çıkış") must bypass the hide-on-close.
   app.on('before-quit', () => {
+    authorization.cancel();
     app.isQuitting = true;
   });
   // Closing the window only hides it (tray keeps SyncDeck + the scheduler alive),

@@ -2,8 +2,16 @@ import SwiftUI
 
 struct ClientsView: View {
     @Environment(AppStore.self) private var store
+    @State private var search = ""
     @State private var showWizard = false
     @State private var reconnecting: String?
+
+    private var filtered: [RemoteClient] {
+        store.clients.filter { client in
+            search.isEmpty || client.name.localizedCaseInsensitiveContains(search)
+                || Friendly.providerName(client.type).localizedCaseInsensitiveContains(search)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -23,7 +31,8 @@ struct ClientsView: View {
                     .listRowBackground(Color.clear)
                 } else {
                     Section("Defined clients") {
-                        ForEach(store.clients) { client in
+                        if filtered.isEmpty { Text("Client not found").foregroundStyle(.secondary) }
+                        ForEach(filtered) { client in
                             NavigationLink {
                                 ClientDetailView(client: client)
                             } label: {
@@ -34,6 +43,7 @@ struct ClientsView: View {
                 }
             }
             .navigationTitle("Clients")
+            .searchable(text: $search, prompt: "Search clients")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -115,9 +125,9 @@ struct ClientDetailView: View {
                 LabeledContent("Name", value: client.name)
                 LabeledContent("Type", value: Friendly.providerName(client.type, fallback: store.backendType(client.type)?.description))
                 if store.authAlerts[client.name] != nil {
-                    Banner(style: .warning, text: Friendly.error("token expired"), actionTitle: "Sign in again") {
+                    Banner(style: .warning, text: Friendly.error("token expired"), actionTitle: "Sign in again", action: {
                         reconnecting = ReconnectTarget(name: client.name, signIn: true)
-                    }
+                    })
                 }
             }
 
@@ -151,6 +161,7 @@ struct ClientDetailView: View {
                         }
                     }
                 }
+                .disabled(testState == .running)
                 if case .failed(let message) = testState {
                     ErrorDetail(raw: message)
                 }
@@ -160,6 +171,11 @@ struct ClientDetailView: View {
                     Label("Browse files", systemImage: "folder")
                 }
                 if isOAuth {
+                    Button {
+                        reconnecting = ReconnectTarget(name: client.name, signIn: false)
+                    } label: {
+                        Label("Run setup again", systemImage: "slider.horizontal.3")
+                    }
                     Button {
                         reconnecting = ReconnectTarget(name: client.name, signIn: true)
                     } label: {
@@ -177,13 +193,6 @@ struct ClientDetailView: View {
                                 .truncationMode(.middle)
                         }
                         .font(.footnote)
-                    }
-                    if isOAuth {
-                        Button {
-                            reconnecting = ReconnectTarget(name: client.name, signIn: false)
-                        } label: {
-                            Label("Run setup again", systemImage: "slider.horizontal.3")
-                        }
                     }
                 }
             }
@@ -216,7 +225,7 @@ struct ClientDetailView: View {
                 }
             }
         }
-        .sheet(item: $reconnecting, onDismiss: { Task { await load() } }) { target in
+        .sheet(item: $reconnecting, onDismiss: { testState = .idle; Task { await load() } }) { target in
             ReconnectView(name: target.name, signIn: target.signIn)
         }
     }
@@ -233,11 +242,13 @@ struct ClientDetailView: View {
     }
 
     private func test() async {
+        guard testState != .running else { return }
         testState = .running
         if let failure = await RemoteService.test("\(client.name):") {
             testState = .failed(failure)
         } else {
             testState = .ok
+            quota = await RemoteService.about(client.name)
             store.clearAuthAlert(client.name)
         }
     }
@@ -285,6 +296,7 @@ private struct ReconnectView: View {
     @State private var phase: Phase = .authorizing
     @State private var question: RemoteService.ConfigQuestion?
     @State private var answering = false
+    @State private var ownsSession = false
 
     enum Phase: Equatable { case authorizing, done, failed(String) }
 
@@ -324,7 +336,7 @@ private struct ReconnectView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(phase == .authorizing ? "Cancel" : "Close") {
-                        if phase == .authorizing { OAuthBroker.shared.cancel() }
+                        if ownsSession { OAuthBroker.shared.cancel() }
                         dismiss()
                     }
                 }
@@ -332,23 +344,32 @@ private struct ReconnectView: View {
         }
         .interactiveDismissDisabled(phase == .authorizing)
         .task { await start() }
+        .onDisappear { if ownsSession { OAuthBroker.shared.cancel() } }
     }
 
     private func start() async {
-        OAuthBroker.shared.begin()
-        defer { OAuthBroker.shared.end() }
+        guard OAuthBroker.shared.begin() else { phase = .failed("AUTH_BUSY"); return }
+        ownsSession = true
+        defer { ownsSession = false; OAuthBroker.shared.end() }
         do {
             question = try await (signIn ? RemoteService.reconnect(name) : RemoteService.reconfigure(name))
             if question == nil { finish() }
         } catch {
-            phase = .failed(error.localizedDescription)
+            phase = .failed(OAuthBroker.shared.failure ?? error.localizedDescription)
         }
     }
 
     private func respond(_ answer: String, to current: RemoteService.ConfigQuestion) async {
+        guard !answering else { return }
+        guard OAuthBroker.shared.begin() else {
+            question = nil
+            phase = .failed("AUTH_BUSY")
+            return
+        }
         answering = true
-        OAuthBroker.shared.begin()
+        ownsSession = true
         defer {
+            ownsSession = false
             answering = false
             OAuthBroker.shared.end()
         }
@@ -357,7 +378,7 @@ private struct ReconnectView: View {
             if question == nil { finish() }
         } catch {
             question = nil
-            phase = .failed(error.localizedDescription)
+            phase = .failed(OAuthBroker.shared.failure ?? error.localizedDescription)
         }
     }
 

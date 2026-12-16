@@ -1,3 +1,4 @@
+const { withSyncLock, updateConfig } = require('./lib/sync-lock.cjs');
 // Headless scheduler entry point for ELECTRON_RUN_AS_NODE=1.
 //
 // This module intentionally has no Electron dependency: launchd can execute the
@@ -73,9 +74,8 @@ function createConfigStore(userData, { fsApi = fs } = {}) {
         return defaultConfig();
       }
     },
-    async writeConfig(config) {
-      await fsApi.mkdir(path.dirname(configPath), { recursive: true });
-      await fsApi.writeFile(configPath, JSON.stringify(config, null, 2));
+    update(change) {
+      return updateConfig(userData, defaultConfig, change);
     },
   };
 }
@@ -250,70 +250,53 @@ function nowIso(now) {
   return new Date(nowValue(now)).toISOString();
 }
 
-async function reconcileAuthAlert(profile, { ok, output }, { readConfig, writeConfig, now = Date.now }) {
+function saveResult(config, profile, record, now = Date.now) {
+  if (!config.profiles.some((item) => item.id === profile.id)) return false;
+  config.lastRun[profile.id] = record;
+  if (record.cancelled) return;
   const names = remoteNamesFromProfile(profile);
-  if (!names.length) return;
-
-  if (ok) {
-    const config = await readConfig();
-    if (!config.authAlerts) return;
-    let changed = false;
-    for (const name of names) {
-      if (config.authAlerts[name]) {
-        delete config.authAlerts[name];
-        changed = true;
-      }
-    }
-    if (changed) await writeConfig(config);
-    return;
+  if (record.ok) {
+    if (profile.mode === 'bisync') config.bisyncReady = { ...config.bisyncReady, [profile.id]: true };
+    for (const name of names) delete config.authAlerts?.[name];
+  } else if (detectAuthError(record.output)) {
+    config.authAlerts ||= {};
+    const detectedAt = nowIso(now);
+    const message = firstMeaningfulLine(record.output);
+    for (const name of names) config.authAlerts[name] = { message, detectedAt };
   }
-
-  if (!detectAuthError(output)) return;
-  const config = await readConfig();
-  config.authAlerts = config.authAlerts || {};
-  const detectedAt = nowIso(now);
-  const message = firstMeaningfulLine(output);
-  for (const name of names) config.authAlerts[name] = { message, detectedAt };
-  await writeConfig(config);
 }
 
-async function runDueProfiles({ readConfig, writeConfig, runProfile, now = Date.now } = {}) {
-  if (typeof readConfig !== 'function' || typeof writeConfig !== 'function' || typeof runProfile !== 'function') {
-    throw new Error('Zamanlayıcı bağımlılıkları eksik.');
-  }
-
+// Re-read under the profile lock. A different process may have just finished it.
+async function runDueProfiles({ readConfig, update, runProfile, now = Date.now,
+  lock = (_id, run) => run(), startup = false } = {}) {
   const snapshot = await readConfig();
   const dueAt = nowValue(now);
-  const due = snapshot.profiles.filter((profile) => isProfileDue(profile, snapshot.lastRun[profile.id], dueAt));
+  const due = (profile, config) => startup ? profile.enabled : isProfileDue(profile, config.lastRun[profile.id], dueAt);
   let ran = false;
-
-  for (const profile of due) {
-    ran = true;
-    let record;
-    let bisyncOk = false;
-    try {
-      const needsResync = profile.mode === 'bisync' && !(snapshot.bisyncReady && snapshot.bisyncReady[profile.id]);
-      const firstProfile = needsResync ? withExtraArg(profile, '--resync') : profile;
-      let result;
+  for (const candidate of snapshot.profiles) {
+    if (!due(candidate, snapshot)) continue;
+    await lock(candidate.id, async () => {
+      const current = await readConfig();
+      const profile = current.profiles.find((item) => item.id === candidate.id);
+      if (!profile || !due(profile, current)) return;
+      ran = true;
+      let record;
       try {
-        result = await runProfile(firstProfile);
+        const needsResync = profile.mode === 'bisync' && !current.bisyncReady?.[profile.id];
+        let result;
+        try {
+          result = await runProfile(needsResync ? withExtraArg(profile, '--resync') : profile);
+        } catch (error) {
+          if (profile.mode !== 'bisync' || needsResync || !needsBisyncResync(error)) throw error;
+          result = await runProfile(withExtraArg(profile, '--resync'));
+        }
+        record = { ok: result.code === 0, ...result };
       } catch (error) {
-        if (profile.mode !== 'bisync' || needsResync || !needsBisyncResync(error)) throw error;
-        result = await runProfile(withExtraArg(profile, '--resync'));
+        record = { ok: false, finishedAt: nowIso(now), output: error.message };
       }
-      record = { ok: result.code === 0, ...result };
-      bisyncOk = profile.mode === 'bisync' && result.code === 0;
-    } catch (error) {
-      record = { ok: false, finishedAt: nowIso(now), output: error.message };
-    }
-
-    const fresh = await readConfig();
-    fresh.lastRun[profile.id] = record;
-    if (bisyncOk) fresh.bisyncReady = { ...(fresh.bisyncReady || {}), [profile.id]: true };
-    await writeConfig(fresh);
-    await reconcileAuthAlert(profile, { ok: record.ok, output: record.output }, { readConfig, writeConfig, now });
+      await update((config) => saveResult(config, profile, record, now));
+    });
   }
-
   return ran;
 }
 
@@ -331,12 +314,12 @@ async function runCli(
   } = {},
 ) {
   const paths = parseCliArgs(argv);
-  const { readConfig, writeConfig } = createConfigStore(paths.userData, { fsApi });
+  const store = createConfigStore(paths.userData, { fsApi });
   const rclonePath = findRclone({ ...paths, env, platform, arch, accessSync, spawnSyncImpl });
 
   return runDueProfiles({
-    readConfig,
-    writeConfig,
+    ...store,
+    lock: (id, run) => withSyncLock(paths.userData, id, run),
     runProfile: (profile) => runRcloneProfile(profile, { rclonePath, spawnImpl, env }),
     now,
   });
@@ -363,7 +346,7 @@ module.exports = {
   remoteNamesFromProfile,
   buildRcloneArgs,
   runRcloneProfile,
-  reconcileAuthAlert,
+  saveResult,
   runDueProfiles,
   runCli,
 };

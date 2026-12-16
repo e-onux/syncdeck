@@ -3,6 +3,14 @@ import SwiftUI
 struct ProfilesView: View {
     @Environment(AppStore.self) private var store
     @Environment(SyncRunner.self) private var runner
+    @State private var search = ""
+    private var filtered: [SyncProfile] {
+        store.profiles.filter { profile in
+            search.isEmpty || [profile.name, profile.source.displayPath, profile.destination.displayPath]
+                .contains(where: { $0.localizedCaseInsensitiveContains(search) })
+        }
+    }
+
     @State private var path: [String] = []
     @State private var reconnecting: String?
 
@@ -37,36 +45,11 @@ struct ProfilesView: View {
                     }
                     .listRowBackground(Color.clear)
                 } else {
-                    Section {
-                        ForEach(store.profiles) { profile in
-                            NavigationLink(value: profile.id) {
-                                ProfileRow(profile: profile)
-                            }
-                            .swipeActions(edge: .leading) {
-                                if runner.isRunning(profile.id) {
-                                    Button("Stop", systemImage: "stop.fill") { runner.stop(profile.id) }
-                                        .tint(.red)
-                                } else {
-                                    Button("Run now", systemImage: "play.fill") {
-                                        Task { await runner.run(profile) }
-                                    }
-                                    .tint(.accentColor)
-                                }
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button("Delete", systemImage: "trash", role: .destructive) {
-                                    store.deleteProfile(profile.id)
-                                }
-                                .disabled(runner.isRunning(profile.id))
-                            }
-                        }
-                        .onMove { store.moveProfiles(from: $0, to: $1) }
-                    } footer: {
-                        Text("Swipe right to run, left to delete.")
-                    }
+                    profileList
                 }
             }
             .navigationTitle("Profiles")
+            .searchable(text: $search, prompt: "Search profiles")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
@@ -84,7 +67,7 @@ struct ProfilesView: View {
                         Label("New profile", systemImage: "plus")
                     }
                 }
-                if !store.profiles.isEmpty {
+                if !store.profiles.isEmpty && search.isEmpty {
                     ToolbarItem(placement: .topBarLeading) { EditButton() }
                 }
             }
@@ -93,6 +76,39 @@ struct ProfilesView: View {
             }
             .refreshable { await store.reloadClients() }
             .reconnectSheet(name: $reconnecting)
+        }
+    }
+
+    private var profileList: some View {
+        Section {
+            if filtered.isEmpty { Text("No profiles found").foregroundStyle(.secondary) }
+            ForEach(filtered) { profile in
+                NavigationLink(value: profile.id) {
+                    ProfileRow(profile: profile)
+                }
+                .moveDisabled(!search.isEmpty)
+                .swipeActions(edge: .leading) {
+                    if runner.isRunning(profile.id) {
+                        Button("Stop", systemImage: "stop.fill") { runner.stop(profile.id) }
+                            .tint(.red)
+                    } else {
+                        Button("Run now", systemImage: "play.fill") {
+                            Task { await runner.run(profile) }
+                        }
+                        .tint(.accentColor)
+                        .disabled(!store.canRun(profile))
+                    }
+                }
+                .swipeActions(edge: .trailing) {
+                    Button("Delete", systemImage: "trash", role: .destructive) {
+                        store.deleteProfile(profile.id)
+                    }
+                    .disabled(runner.isRunning(profile.id))
+                }
+            }
+            .onMove { store.moveProfiles(from: $0, to: $1) }
+        } footer: {
+            Text("Swipe right to run, left to delete.")
         }
     }
 
@@ -140,9 +156,16 @@ private struct ProfileRow: View {
             }
             .font(.caption)
             .labelStyle(CompactLabelStyle())
-            if let progress = runner.running[profile.id] {
+            if store.missingClient(profile) != nil {
+                Label("Client not found", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            } else if let progress = runner.running[profile.id] {
                 if let fraction = progress.fraction {
-                    ProgressView(value: fraction)
+                    HStack {
+                        ProgressView(value: fraction)
+                        Text(fraction, format: .percent.precision(.fractionLength(0)))
+                            .font(.caption.monospacedDigit())
+                    }
                 } else {
                     ProgressView().progressViewStyle(.linear)
                 }
@@ -155,9 +178,13 @@ private struct ProfileRow: View {
         if runner.isRunning(profile.id) {
             ProgressView().controlSize(.small)
         } else if let last = store.lastRun(profile.id) {
-            Image(systemName: last.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                .foregroundStyle(last.ok ? .green : .red)
-                .accessibilityLabel(Text(last.ok ? "Last run succeeded" : "Last run failed"))
+            if last.stopped == true {
+                Image(systemName: "stop.circle.fill").foregroundStyle(.secondary).accessibilityLabel("Stopped.")
+            } else {
+                Image(systemName: last.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                    .foregroundStyle(last.ok ? .green : .red)
+                    .accessibilityLabel(Text(last.ok ? "Last run succeeded" : "Last run failed"))
+            }
         }
     }
 }

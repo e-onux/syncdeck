@@ -186,7 +186,7 @@ enum RemoteService {
             "parameters": params,
             "opt": ["obscure": true, "nonInteractive": true],
         ])
-        return try await settle(name: name, parseQuestion(out))
+        return try await settle(name: name, parseQuestion(out), preserveDrive: parameters["drive_id"]?.isEmpty == false)
     }
 
     static func answer(name: String, question: ConfigQuestion, result: String) async throws -> ConfigQuestion? {
@@ -207,7 +207,7 @@ enum RemoteService {
             "parameters": oauthDefaults,
             "opt": ["nonInteractive": true],
         ])
-        return try await settle(name: clean, parseQuestion(out))
+        return try await settle(name: clean, parseQuestion(out), preserveDrive: true)
     }
 
     /// The person's answer to a question, then any automatic follow-ups.
@@ -231,6 +231,7 @@ enum RemoteService {
         guard question.hasOption, question.error == nil else { return nil }
         let option = question.option
         switch option.name {
+        case "config_driveid", "config_driveid_fixed": return nil
         case "config_shared_client_id", "config_drive_ok": return "true"
         case "config_change_team_drive": return "false"
         case "config_type" where option.examples.contains(where: { $0.value == "onedrive" }): return "onedrive"
@@ -243,30 +244,60 @@ enum RemoteService {
 
     /// Feeds automatic answers until rclone is done or asks something that
     /// needs the person. Bounded so a backend that keeps asking cannot loop.
-    static func settle(name: String, _ question: ConfigQuestion?) async throws -> ConfigQuestion? {
+    static func settle(name: String, _ question: ConfigQuestion?, preserveDrive: Bool = false,
+                       resolve: ([String: String]) async throws -> OneDriveSetup.Drive = { try await OneDriveSetup.resolve(settings: $0) }) async throws -> ConfigQuestion? {
         var current = question
         var primary = question?.oneDrivePrimaryFlow ?? false
         var answered: Set<String> = []
         while var q = current {
             q.oneDrivePrimaryFlow = primary
-            if q.error != nil {
-                if primary {
-                    let settings = await configSection(name)
-                    if let drive = try? await OneDriveSetup.resolve(settings: settings) {
-                        // The exact /drives/{id}/root has already been verified
-                        // above. Complete only this pinned backend's final step.
+            // The first listed drive may be a readable metadata archive.
+            // Verify the primary root before rclone even lists the drives.
+            if q.option.name == "config_type", autoAnswer(q) == "onedrive" {
+                let settings = await configSection(name)
+                // A credential refresh must not redirect a configured library
+                // to the account's default drive. Explicit setup can repair it.
+                if preserveDrive, let id = settings["drive_id"], !id.isEmpty {
+                    guard id.range(of: #"^[A-Za-z0-9!_-]+$"#, options: .regularExpression) != nil else {
+                        throw EngineError(method: "onedrive/setup", status: 400, message: "ONEDRIVE_SETUP")
+                    }
+                    var manual = q
+                    manual.state = "driveid_final"
+                    let next = try await self.answer(name: name, question: manual, result: id)
+                    if let next, next.error != nil {
+                        throw EngineError(method: "onedrive/setup", status: 400, message: next.error ?? "ONEDRIVE_SETUP")
+                    }
+                    current = next
+                    continue
+                }
+                if OneDriveSetup.supportsPrimary(settings) {
+                    do {
+                        let drive = try await resolve(settings)
                         let out = try await engine.call("config/update", [
                             "name": name,
                             "parameters": ["drive_id": drive.id, "drive_type": drive.type],
                             "opt": ["nonInteractive": true, "continue": true,
                                     "state": "driveid_final_end", "result": "true"],
                         ])
-                        if let next = parseQuestion(out) { return next }
-                        return nil
+                        return parseQuestion(out)
+                    } catch {
+                        q.hasOption = false
+                        q.option.help = ""
+                        q.oneDrivePrimaryFlow = true
+                        if let urlError = error as? URLError {
+                            switch urlError.code {
+                            case .userAuthenticationRequired: q.error = "OneDrive HTTP 401"
+                            case .cannotParseResponse, .badURL: q.error = "ONEDRIVE_SETUP"
+                            default: q.error = "NETWORK_UNAVAILABLE"
+                            }
+                        } else {
+                            q.error = error.localizedDescription
+                        }
+                        return q
                     }
                 }
-                return q
             }
+            if q.error != nil { return q }
             guard let answer = autoAnswer(q), answered.count < 12 else { return q }
             let key = "\(q.state)|\(q.option.name)"
             guard !answered.contains(key) else { return q }

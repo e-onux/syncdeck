@@ -12,6 +12,13 @@ contextBridge.exposeInMainWorld('rcloneSyncer', {
   windowClose: () => ipcRenderer.invoke('window:close'),
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('launch:set', enabled),
   createRemote: (remote) => ipcRenderer.invoke('remote:create', remote),
+  onAuthorizationCopied: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('remote:auth-copied', handler);
+    return () => ipcRenderer.removeListener('remote:auth-copied', handler);
+  },
+  copyAuthorizationLink: () => ipcRenderer.invoke('remote:copy-auth-link'),
+  cancelAuthorization: () => ipcRenderer.invoke('remote:cancel-auth'),
   authorizeRemote: (payload) => ipcRenderer.invoke('remote:authorize', payload),
   testRemote: (target) => ipcRenderer.invoke('remote:test', target),
   deleteRemote: (name) => ipcRenderer.invoke('remote:delete', name),
