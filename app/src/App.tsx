@@ -32,7 +32,7 @@ import { authMessage, sameProfile, workspaceCopy } from './lib/workspace'
 import { markStopping, selectedActivity, updateProgress, type Jobs } from './lib/progress'
 import './App.css'
 
-const VERSION = '0.3.10'
+const VERSION = '0.3.11'
 const PROVIDER_ICON_URLS = import.meta.glob('./assets/provider-icons/*.svg', {
   eager: true,
   query: '?url',

@@ -1022,6 +1022,15 @@ function showMainWindow() {
 }
 
 function trayIconImage() {
+  if (process.platform === 'darwin') {
+    const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'SyncDeckTemplate.png'));
+    if (!icon.isEmpty()) {
+      // Preserve the 1x and 2x representations and let macOS choose the tint.
+      icon.setTemplateImage(true);
+      return icon;
+    }
+  }
+
   const candidates = [
     path.join(process.resourcesPath || '', 'icon.png'), // packaged (extraResources)
     path.join(__dirname, '..', 'build', 'icon.png'), // dev

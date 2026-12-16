@@ -127,6 +127,7 @@ function renderPage(template, lang, { version }) {
 
   const values = {
     ...dict,
+    version,
     lang,
     dir: dict.dir,
     canonical: `${SITE}${langPath(lang)}`,

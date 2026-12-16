@@ -28,6 +28,13 @@ if (!fs.existsSync(icon)) {
   errors.push('build/icon.icns missing, the packaged app would use the default Electron icon.');
 }
 
+for (const suffix of ['', '@2x']) {
+  const name = `SyncDeckTemplate${suffix}.png`;
+  if (!fs.existsSync(path.join(root, 'electron', 'assets', name))) {
+    errors.push(`Missing macOS menu bar icon: ${name}`);
+  }
+}
+
 if (errors.length) {
   console.error(`verify-build FAILED:\n - ${errors.join('\n - ')}`);
   process.exit(1);
